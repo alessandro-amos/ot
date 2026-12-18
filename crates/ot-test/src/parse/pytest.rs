@@ -15,7 +15,7 @@ static PAIR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+) ([a-z]+)").un
 static SECTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^=+ (.+?) =+$").unwrap());
 static BLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^_{2,} (.+?) _{2,}$").unwrap());
 static LOCATION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^([^\s:][^:]*\.py):(\d+): ").unwrap());
+    LazyLock::new(|| Regex::new(r"^((?:[A-Za-z]:)?[^\s:][^:]*\.py):(\d+): ").unwrap());
 
 struct Block<'a> {
     title: &'a str,
@@ -160,11 +160,15 @@ fn short_line(line: &str) -> Option<(bool, &str, &str)> {
 
 /// Whether a block's traceback has a location in `file` (paths as pytest prints them, relative
 /// to its rootdir like node ids, or absolute).
+/// `\` and `/` are the same separator (pytest on Windows prints `C:\p\tests\a.py`, node ids
+/// use `/`).
 fn mentions_file(block: &Block, file: &str) -> bool {
+    let file = file.replace('\\', "/");
     block.lines.iter().any(|l| {
-        LOCATION
-            .captures(l)
-            .is_some_and(|c| c[1] == *file || c[1].ends_with(&format!("/{file}")))
+        LOCATION.captures(l).is_some_and(|c| {
+            let at = c[1].replace('\\', "/");
+            at == file || at.ends_with(&format!("/{file}"))
+        })
     })
 }
 

@@ -10,9 +10,11 @@ use serde_json::Value;
 
 use super::{Counts, Found, Kind, Parsed};
 
-/// `at fn (/abs/file.ts:3:9)`, `at /abs/file.ts:3:9`, `at file:///abs/file.ts:3:9`.
+/// `at fn (/abs/file.ts:3:9)`, `at /abs/file.ts:3:9`, `at file:///abs/file.ts:3:9`, and on
+/// Windows `C:\abs\file.ts:3:9`, `C:/abs/file.ts:3:9` or `file:///C:/abs/file.ts:3:9`.
 static FRAME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*at (?:.*?\()?(?:file://)?(/[^():]+):(\d+):\d+\)?\s*$").unwrap()
+    Regex::new(r"^\s*at (?:.*?\()?(?:file://)?/?((?:[A-Za-z]:)?[/\\][^():]+):(\d+):\d+\)?\s*$")
+        .unwrap()
 });
 
 /// The JSON report, or `None` when `text` holds none. Ids use file paths relative to `dir`.
@@ -104,7 +106,9 @@ fn found(id: String, kind: Kind, text: &str) -> Found {
     frames.reverse(); // JS stacks list the innermost frame first
     let detail = text
         .lines()
-        .filter(|l| !(FRAME.is_match(l) && l.contains("/node_modules/")))
+        .filter(|l| {
+            !(FRAME.is_match(l) && (l.contains("/node_modules/") || l.contains("\\node_modules\\")))
+        })
         .filter(|l| !l.trim_start().starts_with("at new Promise"))
         .collect::<Vec<_>>()
         .join("\n");

@@ -13,9 +13,11 @@ static RESULT: LazyLock<Regex> = LazyLock::new(|| {
 static FAILED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^test (.+?) \.\.\. FAILED$").unwrap());
 static BLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^---- (.+?) stdout ----$").unwrap());
-/// `panicked at src/lib.rs:7:5:` (Rust ≥ 1.73) or `panicked at 'msg', src/lib.rs:7:5`.
-static PANIC: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"panicked at (?:'(.*)', )?([^\s:]+):(\d+):\d+:?$").unwrap());
+/// `panicked at src/lib.rs:7:5:` (Rust ≥ 1.73) or `panicked at 'msg', src/lib.rs:7:5`; the path
+/// may start with a drive (`C:\x\src\lib.rs`).
+static PANIC: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"panicked at (?:'(.*)', )?((?:[A-Za-z]:)?[^\s:]+):(\d+):\d+:?$").unwrap()
+});
 
 #[must_use]
 pub fn parse(text: &str) -> Option<Parsed> {
