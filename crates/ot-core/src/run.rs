@@ -153,12 +153,8 @@ fn isolate(cmd: &mut Command) {
     #[cfg(unix)]
     cmd.process_group(0);
     #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.creation_flags(crate::sys::CREATE_NO_WINDOW);
 }
-
-/// `CREATE_NO_WINDOW` from the Win32 process creation flags.
-#[cfg(windows)]
-pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Kills the child's process group when dropped, unless the child was reaped normally.
 #[cfg(unix)]

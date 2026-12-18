@@ -102,16 +102,31 @@ pub fn program(program: impl AsRef<OsStr>) -> PathBuf {
     program.to_path_buf()
 }
 
-/// [`tokio::process::Command::new`] with [`program`].
+/// `CREATE_NO_WINDOW` from the Win32 process creation flags: a console program started by a
+/// server that has no console (a GUI client's) would otherwise open a window of its own.
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// [`tokio::process::Command::new`] with [`program`], without a console window on Windows.
 #[must_use]
 pub fn command(name: impl AsRef<OsStr>) -> tokio::process::Command {
-    tokio::process::Command::new(program(name))
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut cmd = tokio::process::Command::new(program(name));
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
 }
 
-/// [`std::process::Command::new`] with [`program`].
+/// [`std::process::Command::new`] with [`program`], without a console window on Windows.
 #[must_use]
 pub fn std_command(name: impl AsRef<OsStr>) -> std::process::Command {
-    std::process::Command::new(program(name))
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut cmd = std::process::Command::new(program(name));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
 }
 
 #[cfg(test)]
