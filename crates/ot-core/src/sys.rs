@@ -86,6 +86,74 @@ pub fn looks_absolute(path: &str) -> bool {
     path.starts_with(['/', '\\']) || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
 }
 
+/// Whether file names differ only in case on this system's usual file system: Windows (NTFS).
+pub const CASE_INSENSITIVE: bool = cfg!(windows);
+
+/// `path` without the leading `root`, components compared ignoring ASCII case on Windows
+/// (`c:\users\x` from a language server is under `C:\Users`).
+#[must_use]
+pub fn strip_root<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
+    strip_root_with(path, root, CASE_INSENSITIVE)
+}
+
+/// [`strip_root`] as a test.
+#[must_use]
+pub fn under_root(path: &Path, root: &Path) -> bool {
+    strip_root(path, root).is_some()
+}
+
+fn strip_root_with<'a>(path: &'a Path, root: &Path, fold: bool) -> Option<&'a Path> {
+    if !fold {
+        return path.strip_prefix(root).ok();
+    }
+    let mut rest = path.components();
+    for want in root.components() {
+        let got = rest.next()?;
+        let (a, b) = (
+            got.as_os_str().to_string_lossy(),
+            want.as_os_str().to_string_lossy(),
+        );
+        if !a.eq_ignore_ascii_case(&b) {
+            return None;
+        }
+    }
+    Some(rest.as_path())
+}
+
+/// Whether `name` is `.git`, in any case on Windows.
+#[must_use]
+pub fn is_git_dir(name: &OsStr) -> bool {
+    same_name(name, ".git", CASE_INSENSITIVE)
+}
+
+fn same_name(name: &OsStr, want: &str, fold: bool) -> bool {
+    if fold {
+        name.to_string_lossy().eq_ignore_ascii_case(want)
+    } else {
+        name == want
+    }
+}
+
+/// `name` found in `PATH` (with `PATHEXT` on Windows): the file that would run. A name with a
+/// directory part is returned as given.
+#[must_use]
+pub fn find_program(name: impl AsRef<OsStr>) -> Option<PathBuf> {
+    let name = Path::new(name.as_ref());
+    if name.components().count() > 1 {
+        return Some(name.to_path_buf());
+    }
+    #[cfg(windows)]
+    {
+        which::which(name).ok()
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|dir| dir.join(name))
+            .find(|p| p.is_file())
+    }
+}
+
 /// `program` as the OS should start it. On Windows, a bare name is looked up in `PATH` with
 /// `PATHEXT`, so npm's `.cmd` shims (`typescript-language-server.cmd`) are found; `Command::new`
 /// alone only tries `.exe`. A name that is not found, or anything with a directory part, is
@@ -93,9 +161,8 @@ pub fn looks_absolute(path: &str) -> bool {
 #[must_use]
 pub fn program(program: impl AsRef<OsStr>) -> PathBuf {
     let program = Path::new(program.as_ref());
-    #[cfg(windows)]
-    if program.components().count() == 1
-        && let Ok(found) = which::which(program)
+    if cfg!(windows)
+        && let Some(found) = find_program(program)
     {
         return found;
     }
@@ -186,6 +253,42 @@ mod tests {
         if let Ok(out) = out {
             assert!(!String::from_utf8_lossy(&out.stdout).contains("\r\ninjected"));
         }
+    }
+
+    #[test]
+    fn roots_compare_ignoring_case_when_asked() {
+        let root = Path::new("/Users/Dev/Repo");
+        let p = Path::new("/users/dev/REPO/src/a.rs");
+        assert_eq!(strip_root_with(p, root, true), Some(Path::new("src/a.rs")));
+        assert_eq!(strip_root_with(p, root, false), None);
+        assert_eq!(
+            strip_root_with(Path::new("/Users/Dev/Repo2/a"), root, true),
+            None
+        );
+        assert_eq!(strip_root_with(Path::new("/Users"), root, true), None);
+        assert!(same_name(".GIT".as_ref(), ".git", true));
+        assert!(!same_name(".GIT".as_ref(), ".git", false));
+        assert!(!same_name(".gitx".as_ref(), ".git", true));
+        #[cfg(windows)]
+        {
+            let p = Path::new(r"c:\users\dev\repo\src\a.rs");
+            assert_eq!(
+                strip_root(p, Path::new(r"C:\Users\Dev\Repo")),
+                Some(Path::new(r"src\a.rs"))
+            );
+            assert!(is_git_dir(".Git".as_ref()));
+        }
+    }
+
+    #[test]
+    fn finds_programs_in_path() {
+        let found = find_program(if cfg!(windows) { "cmd" } else { "sh" }).unwrap();
+        assert!(
+            found.is_absolute() && found.is_file(),
+            "{}",
+            found.display()
+        );
+        assert_eq!(find_program("ot-no-such-program"), None);
     }
 
     #[test]

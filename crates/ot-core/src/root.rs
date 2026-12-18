@@ -55,7 +55,7 @@ impl Root {
     pub fn check_read(&self, path: &Path) -> Result<PathBuf, String> {
         let shown = self.display(path);
         let real = crate::sys::canonicalize(path).map_err(|e| format!("{shown}: {e}"))?;
-        if !real.starts_with(&self.path) {
+        if !crate::sys::under_root(&real, &self.path) {
             return Err(format!("outside the project: {shown}"));
         }
         if self.deny.denies(path) || self.deny.denies(&real) {
@@ -72,7 +72,7 @@ impl Root {
         let Ok(real) = crate::sys::canonicalize(path) else {
             return false;
         };
-        if real.starts_with(&self.path) || path.starts_with(&self.path) {
+        if crate::sys::under_root(&real, &self.path) || crate::sys::under_root(path, &self.path) {
             return self.may_read(path);
         }
         [path.file_name(), real.file_name()]
@@ -99,7 +99,7 @@ impl Root {
     /// Path shown to the agent: relative to root when inside it, absolute otherwise.
     #[must_use]
     pub fn display(&self, path: &Path) -> String {
-        crate::sys::slash(path.strip_prefix(&self.path).unwrap_or(path))
+        crate::sys::slash(crate::sys::strip_root(path, &self.path).unwrap_or(path))
     }
 }
 

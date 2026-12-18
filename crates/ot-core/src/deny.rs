@@ -45,11 +45,15 @@ impl Deny {
     /// panic on them); [`Root::check_read`](crate::Root::check_read) refuses those separately.
     #[must_use]
     pub fn denies(&self, file: &Path) -> bool {
-        file.starts_with(self.0.path())
-            && self
-                .0
-                .matched_path_or_any_parents(file, file.is_dir())
-                .is_ignore()
+        // On Windows the root may be spelled in another case (`c:\repo`); match under the
+        // root as the matcher spells it.
+        let Some(rel) = crate::sys::strip_root(file, self.0.path()) else {
+            return false;
+        };
+        let file = self.0.path().join(rel);
+        self.0
+            .matched_path_or_any_parents(&file, file.is_dir())
+            .is_ignore()
     }
 }
 
@@ -60,5 +64,6 @@ mod tests {
         let deny = super::Deny::new(std::path::Path::new(r"C:\p"), super::DEFAULT_DENY).unwrap();
         assert!(deny.denies_name(".ENV".as_ref()));
         assert!(deny.denies(std::path::Path::new(r"C:\p\sub\.Env.Local")));
+        assert!(deny.denies(std::path::Path::new(r"c:\P\sub\.env")));
     }
 }
