@@ -628,7 +628,7 @@ pub fn resolve_secret(spec: &str, origin: &Origin) -> Result<Option<String>, Str
             .map(|s| Some(s.trim().to_owned()))
             .map_err(|e| format!("secret file {rest}: {}", e.kind())),
         _ => {
-            let out = shell(rest)
+            let out = shell(rest)?
                 .stdin(std::process::Stdio::null())
                 .output()
                 .map_err(|e| format!("secret command: {e}"))?;
@@ -642,23 +642,56 @@ pub fn resolve_secret(spec: &str, origin: &Origin) -> Result<Option<String>, Str
 }
 
 /// `/bin/sh -c script`; on Windows `cmd.exe /D /S /C "script"`, the script passed verbatim.
-fn shell(script: &str) -> std::process::Command {
+///
+/// # Errors
+/// On Windows, a script with a line break (`cmd.exe` would run only its first line).
+#[cfg_attr(not(windows), allow(clippy::unnecessary_wraps))]
+fn shell(script: &str) -> Result<std::process::Command, String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let comspec = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
-        let mut cmd = std::process::Command::new(comspec);
+        let (program, arg) = windows_shell(
+            script,
+            std::env::var_os("ComSpec"),
+            std::env::var_os("SystemRoot"),
+        )?;
+        let mut cmd = std::process::Command::new(program);
         cmd.args(["/D", "/S", "/C"])
-            .raw_arg(format!("\"{script}\""))
+            .raw_arg(arg)
             .creation_flags(ot_core::sys::CREATE_NO_WINDOW);
-        cmd
+        Ok(cmd)
     }
     #[cfg(not(windows))]
     {
         let mut cmd = std::process::Command::new("/bin/sh");
         cmd.args(["-c", script]);
-        cmd
+        Ok(cmd)
     }
+}
+
+/// `cmd.exe` (`%ComSpec%`, else `%SystemRoot%\System32\cmd.exe`) and the quoted script for
+/// `/S /C`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_shell(
+    script: &str,
+    comspec: Option<std::ffi::OsString>,
+    system_root: Option<std::ffi::OsString>,
+) -> Result<(PathBuf, String), String> {
+    if script.contains(['\r', '\n']) {
+        return Err("secret command: one line only on Windows (cmd.exe)".into());
+    }
+    let program = comspec.filter(|c| !c.is_empty()).map_or_else(
+        || {
+            PathBuf::from(
+                system_root
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or_else(|| r"C:\Windows".into()),
+            )
+            .join(r"System32\cmd.exe")
+        },
+        PathBuf::from,
+    );
+    Ok((program, format!("\"{script}\"")))
 }
 
 fn keychain_get(reference: &str) -> Result<String, String> {
@@ -917,6 +950,20 @@ mod tests {
         );
         for bad in ["~/a", "$HOME/b", "${HOME}", "/etc/x", "../y", "a/../../z"] {
             assert!(resolve_path(&u, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn windows_shell_falls_back_and_refuses_line_breaks() {
+        let (p, arg) = windows_shell("echo s", Some("".into()), Some(r"D:\Win".into())).unwrap();
+        assert_eq!(p, PathBuf::from(r"D:\Win").join(r"System32\cmd.exe"));
+        assert_eq!(arg, "\"echo s\"");
+        let (p, _) = windows_shell("x", None, None).unwrap();
+        assert_eq!(p, PathBuf::from(r"C:\Windows").join(r"System32\cmd.exe"));
+        let (p, _) = windows_shell("x", Some(r"E:\cmd.exe".into()), None).unwrap();
+        assert_eq!(p, PathBuf::from(r"E:\cmd.exe"));
+        for bad in ["a\nb", "a\r\nb", "a\rb"] {
+            assert!(windows_shell(bad, None, None).is_err(), "{bad:?}");
         }
     }
 
