@@ -53,13 +53,9 @@ pub fn write(file: &Path, tools: &[Tool]) {
     }
 }
 
+/// The file `program` runs: `PATH` with `PATHEXT` on Windows (`npx` → `npx.cmd`).
 fn resolve(program: &Path) -> Option<PathBuf> {
-    if program.components().count() > 1 {
-        return Some(program.to_path_buf());
-    }
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(program))
-        .find(|p| p.is_file())
+    ot_core::sys::find_program(program)
 }
 
 #[cfg(test)]
@@ -88,6 +84,16 @@ mod tests {
         assert_ne!(k1, key(&other));
         std::fs::write(&bin, "v2 longer").unwrap();
         assert_ne!(k1, key(&spec(&bin)));
+    }
+
+    #[test]
+    fn bare_names_resolve_through_path() {
+        let name = if cfg!(windows) { "cmd" } else { "sh" };
+        let found = resolve(Path::new(name)).unwrap();
+        assert!(found.is_file(), "{}", found.display());
+        #[cfg(windows)]
+        assert!(found.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")));
+        assert_eq!(resolve(Path::new("ot-no-such-program")), None);
     }
 
     #[test]
