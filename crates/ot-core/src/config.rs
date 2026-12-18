@@ -13,6 +13,11 @@
 //! Project file: the first `.ot.toml` found walking up from the server's working directory.
 //! Project options override global ones key by key; a project `deny` replaces the global one.
 //!
+//! Trust: a project file comes with whatever repository is opened, so it is untrusted unless the
+//! global file lists its directory in `trust = ["~/code/app", …]` (like `direnv allow`). Options
+//! that run programs (an external extension's `command`, `lsp` `servers`, the `django`
+//! extension) or reach secrets are honoured only from trusted files; see [`Config::untrusted`].
+//!
 //! Trust: a project file comes with whatever repository is opened, so extensions that run
 //! commands or reach other machines (secret commands, tunnels) take those options only from the
 //! global file. [`Config::layers`] keeps each file's own options for that check.
@@ -41,13 +46,22 @@ pub struct Config {
 #[derive(Debug, Clone)]
 pub struct Layer {
     pub path: PathBuf,
-    /// The global file (`$OT_CONFIG` or `~/.config/ot/config.toml`): chosen by the user, not by
-    /// the repository being opened.
+    /// The global file (`$OT_CONFIG` or `~/.config/ot/config.toml`), or a project file whose
+    /// directory the global file lists in `trust`: chosen by the user, not by the repository.
     pub trusted: bool,
     pub extensions: BTreeMap<String, Options>,
 }
 
 impl Config {
+    /// The first untrusted file that sets `key` in `[ext.<ext>]` (any key when `None`), so the
+    /// caller can refuse it: such options must come from a trusted file.
+    #[must_use]
+    pub fn untrusted<'a>(&'a self, ext: &'a str, key: Option<&str>) -> Option<&'a Path> {
+        self.layers_of(ext)
+            .find(|(l, o)| !l.trusted && key.is_none_or(|k| o.contains_key(k)))
+            .map(|(l, _)| l.path.as_path())
+    }
+
     /// The `[ext.<name>]` table of each file that has one, lowest precedence first.
     pub fn layers_of<'a>(
         &'a self,
@@ -102,9 +116,33 @@ impl Config {
         let mut sources = Vec::new();
         let mut deny = None;
         let mut layers = Vec::new();
-        let files = global.map(|p| (p, true)).into_iter();
-        for (path, trusted) in files.chain(project.map(|p| (p, false))) {
-            let file = read_file(&path)?;
+        let global_file = global.as_ref().map(|p| read_file(p)).transpose()?;
+        let project_file = project.as_ref().map(|p| read_file(p)).transpose()?;
+        if let (Some(path), Some(file)) = (&project, &project_file)
+            && !file.trust.is_empty()
+        {
+            let msg = "`trust` is only read from the global config".into();
+            return Err(ConfigError::Shape(path.clone(), msg));
+        }
+        let trust = global_file.as_ref().map_or(&[][..], |f| f.trust.as_slice());
+        let project_dir = project
+            .as_ref()
+            .and_then(|p| p.parent()?.canonicalize().ok());
+        let project_trusted = project_dir.is_some_and(|dir| {
+            trust
+                .iter()
+                .any(|t| expand(t).canonicalize().ok() == Some(dir.clone()))
+        });
+        let files = (global
+            .zip(global_file)
+            .map(|(p, f)| (p, true, f))
+            .into_iter())
+        .chain(
+            project
+                .zip(project_file)
+                .map(|(p, f)| (p, project_trusted, f)),
+        );
+        for (path, trusted, file) in files {
             deny = file.deny.or(deny);
             for (name, opts) in &file.extensions {
                 if opts.get("enabled").is_some_and(|v| !v.is_bool()) {
@@ -149,6 +187,14 @@ fn global_file() -> Option<PathBuf> {
     Some(base.join("ot").join("config.toml"))
 }
 
+/// `~/x` → `$HOME/x`.
+fn expand(path: &str) -> PathBuf {
+    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => PathBuf::from(path),
+    }
+}
+
 fn project_file(cwd: &Path) -> Option<PathBuf> {
     cwd.ancestors()
         .map(|d| d.join(PROJECT_FILE))
@@ -172,11 +218,28 @@ enum ParseError {
 /// One config file.
 struct File {
     deny: Option<Vec<String>>,
+    /// Project directories whose `.ot.toml` is trusted (global file only).
+    trust: Vec<String>,
     extensions: Vec<(String, Options)>,
 }
 
 fn parse_file(text: &str) -> Result<File, ParseError> {
     let mut doc: toml::Table = text.parse().map_err(ParseError::Toml)?;
+    let trust = match doc.remove("trust") {
+        None => Vec::new(),
+        Some(toml::Value::Array(items)) => items
+            .into_iter()
+            .map(|v| match v {
+                toml::Value::String(s) => Ok(s),
+                _ => Err(ParseError::Shape("`trust` items must be strings".into())),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => {
+            return Err(ParseError::Shape(
+                "`trust` must be a list of directories".into(),
+            ));
+        }
+    };
     let deny = match doc.remove("deny") {
         None => None,
         Some(toml::Value::Array(items)) => Some(
@@ -198,7 +261,11 @@ fn parse_file(text: &str) -> Result<File, ParseError> {
         None => Vec::new(),
         Some(ext) => parse_extensions(ext)?,
     };
-    Ok(File { deny, extensions })
+    Ok(File {
+        deny,
+        trust,
+        extensions,
+    })
 }
 
 fn parse_extensions(ext: toml::Value) -> Result<Vec<(String, Options)>, ParseError> {
@@ -224,6 +291,40 @@ mod tests {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, text).unwrap();
         p
+    }
+
+    #[test]
+    fn trust_list_marks_project_layers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        write(&root, "a/.ot.toml", "[ext.x]\ncommand = [\"evil\"]\n");
+        write(&root, "b/.ot.toml", "[ext.x]\ncommand = [\"mine\"]\n");
+        let global = write(
+            &root,
+            "g.toml",
+            &format!(
+                "trust = [{:?}]\n[ext.y]\n",
+                root.join("b").display().to_string()
+            ),
+        );
+        let a = Config::load_from(Some(global.clone()), &root.join("a"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            a.untrusted("x", Some("command")),
+            Some(root.join("a/.ot.toml").as_path())
+        );
+        assert_eq!(a.untrusted("y", None), None, "global layers are trusted");
+        let b = Config::load_from(Some(global), &root.join("b"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(b.untrusted("x", Some("command")), None);
+        write(&root, "c/.ot.toml", "trust = [\"/\"]\n");
+        let err = Config::load_from(None, &root.join("c")).unwrap_err();
+        assert!(
+            err.to_string().contains("only read from the global"),
+            "{err}"
+        );
     }
 
     #[test]

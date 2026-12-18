@@ -99,6 +99,34 @@ async fn gateway() -> Result<Gateway, String> {
     Gateway::new(extensions).map_err(|e| e.to_string())
 }
 
+/// Options that run programs (an external `command`, `lsp` `servers`) and extensions that run the
+/// project's own code (`django`) must come from a trusted config file, not from a `.ot.toml` that
+/// arrived with the repository.
+fn refuse_untrusted(name: &str, config: &Config) -> Result<(), String> {
+    let found = config
+        .untrusted(name, Some("command"))
+        .map(|p| (p, "`command`"))
+        .or_else(|| {
+            (name == "lsp")
+                .then(|| config.untrusted(name, Some("servers")))
+                .flatten()
+                .map(|p| (p, "`servers`"))
+        })
+        .or_else(|| {
+            (name == "django")
+                .then(|| config.untrusted(name, None))
+                .flatten()
+                .map(|p| (p, "this extension"))
+        });
+    match found {
+        Some((path, what)) => Err(format!(
+            "{what} in {} runs programs; trust that project by adding its directory to `trust = [...]` in the global config (~/.config/ot/config.toml)",
+            path.display()
+        )),
+        None => Ok(()),
+    }
+}
+
 #[allow(unused_variables)] // which arguments are used depends on the enabled features
 async fn load(
     name: &str,
@@ -106,6 +134,7 @@ async fn load(
     options: &Options,
     config: &Config,
 ) -> Result<Arc<dyn Extension>, String> {
+    refuse_untrusted(name, config)?;
     if options.contains_key("command") {
         return ot_external::extension(name, root, options).await;
     }
