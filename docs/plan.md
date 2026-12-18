@@ -101,5 +101,8 @@ agents now name `tools.ot.*`; the reviewer agent denies `ot_*_write`.
 2. ✓ `opensc` extension in open-sc; switch open-sc `opencode.json` to `ot`; delete the Python MCP
    server; update docs/skills/agents.
 3. ✓ `ast`, `lsp` (closes the generic half of open-sc).
-4. `db` (sqlguard tests first), `git`, `run`.
-5. `docker`, `py`, `django`.
+4. ✓ `db` (sqlguard tests first), `git`; `run` (tasks from `.ot.toml`) still open.
+5. ✓ `docker`, `django`; `py` covered by generic tools (`lsp_source`, `git_changes`, `lsp_*`, an
+   `ast_grep` import query). codemode-tools is retired: corpora runs `ot` (Dec 2026).
+- Trust: the global config's `trust = [...]` lists projects whose `.ot.toml` may run programs or
+  use secrets; untrusted project files can only lower privileges.
