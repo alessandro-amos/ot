@@ -10,10 +10,25 @@
 //! classifier). Every statement is appended to `db-audit.jsonl` in the state directory.
 //!
 //! Nothing connects at startup: tunnels and sessions open on the first call that needs them.
+//!
+//! What protects the data, strongest first:
+//! 1. **A read-only database role** (`GRANT SELECT` only, or a replica). This is the real
+//!    guarantee: everything below can be wrong about some dialect corner, a server-side function
+//!    with side effects, or a setting such as Postgres `standard_conforming_strings = off`.
+//! 2. The READ ONLY transaction `query`/`explain` run in (Postgres, MySQL) and the read-only file
+//!    plus `sqlite3_stmt_readonly` (SQLite). SQL Server has neither.
+//! 3. The [`sqlguard`] classifier: exactly one statement (on SQL Server also without `;`), the
+//!    strongest of everything it does, side-effect functions denied by name.
+//! 4. Tiers: writable sessions open only on connections whose ceiling allows writes; `prod`
+//!    connections never do.
+//!
+//! Secrets are read when a connection opens and kept out of messages and the audit log, as are
+//! URL passwords.
 
 pub mod catalog;
 pub mod conn;
 mod engine;
+pub mod redact;
 pub mod sqlguard;
 pub mod tunnel;
 pub mod value;
@@ -51,6 +66,8 @@ pub fn extension(config: &Config) -> Result<Arc<dyn Extension>, String> {
 
 /// Max rows of catalog queries.
 const CATALOG_ROWS: usize = 5000;
+/// Byte budget of catalog queries (their results are paged afterwards).
+const CATALOG_BYTES: usize = 16 << 20;
 
 type Key = (String, Option<String>, bool);
 
@@ -60,6 +77,8 @@ pub struct Db {
     sessions: tokio::sync::Mutex<HashMap<Key, Arc<tokio::sync::Mutex<Session>>>>,
     /// Append-only log of every statement (`db-audit.jsonl` in the state directory).
     audit_log: std::path::PathBuf,
+    /// Credentials read so far, kept out of messages and the audit log.
+    redactor: redact::Redactor,
 }
 
 // ---- arguments -------------------------------------------------------------------------------
@@ -223,6 +242,9 @@ pub struct ConnInfo {
     pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tunnel: Option<tunnel::Status>,
+    // max_tier set above safe on a prod connection: prod is never writable
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tier_ignored: Option<String>,
     // Misconfigured: the connection cannot be used
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -374,11 +396,14 @@ fn page<T: Serialize>(
 impl Db {
     #[must_use]
     pub fn new(settings: Settings, conns: Connections) -> Self {
+        let redactor = redact::Redactor::default();
+        redactor.remember(conns.values().flatten().flat_map(Conn::literal_secrets));
         Self {
             settings,
             conns,
             sessions: tokio::sync::Mutex::default(),
             audit_log: tunnel::state_dir().join("db-audit.jsonl"),
+            redactor,
         }
     }
 
@@ -393,17 +418,19 @@ impl Db {
         }
     }
 
+    /// The caller's limits, never above the configured ones.
     fn limits(&self, max_rows: Option<usize>, timeout: Option<u64>) -> Limits {
+        let (rows, secs) = (self.settings.max_rows, self.settings.timeout_sec);
         Limits {
-            max_rows: max_rows
-                .filter(|&n| n > 0)
-                .unwrap_or(self.settings.max_rows),
+            max_rows: max_rows.filter(|&n| n > 0).map_or(rows, |n| n.min(rows)),
             max_cell: self.settings.max_cell,
             timeout: Duration::from_secs(
                 timeout
                     .filter(|&n| n > 0)
-                    .unwrap_or(self.settings.timeout_sec),
+                    .map_or(secs, |n| n.min(secs))
+                    .min(conn::MAX_TIMEOUT_SEC),
             ),
+            max_bytes: ot_core::max_bytes(),
         }
     }
 
@@ -413,6 +440,10 @@ impl Db {
         database: Option<&str>,
         write: bool,
     ) -> Result<(Key, Arc<tokio::sync::Mutex<Session>>), String> {
+        // the one place a writable session opens
+        if write && c.tier(self.settings.tier) < Tier::Unsafe {
+            return Err(self.read_only(c));
+        }
         let key: Key = (
             c.name.clone(),
             database.map(str::to_owned).or_else(|| c.database.clone()),
@@ -428,9 +459,12 @@ impl Db {
                 .await
                 .map_err(|e| e.to_string())??;
         }
-        let s = Arc::new(tokio::sync::Mutex::new(
-            Session::connect(c, database, write).await?,
-        ));
+        let (resolved, secrets) = c.resolved()?;
+        self.redactor.remember(secrets);
+        let session = Session::connect(&resolved, database, write)
+            .await
+            .map_err(|e| self.redactor.clean(&e))?;
+        let s = Arc::new(tokio::sync::Mutex::new(session));
         sessions.insert(key.clone(), Arc::clone(&s));
         Ok((key, s))
     }
@@ -449,7 +483,7 @@ impl Db {
         let (key, s) = self.session(c, database, !readonly).await?;
         let mut s = s.lock().await;
         // The server enforces `timeout`; this guards against a dead link (tunnel gone).
-        let guard = limits.timeout + Duration::from_secs(15);
+        let guard = limits.timeout.saturating_add(Duration::from_secs(15));
         let res = tokio::time::timeout(guard, s.transaction(readonly, stmts, commit, limits)).await;
         let res = res.unwrap_or_else(|_| {
             Err((
@@ -464,10 +498,11 @@ impl Db {
                     drop(s);
                     self.sessions.lock().await.remove(&key);
                 }
+                let message = self.redactor.clean(&f.message);
                 Err(if stmts.len() > 1 {
-                    format!("statement {}: {}", i + 1, f.message)
+                    format!("statement {}: {message}", i + 1)
                 } else {
-                    f.message
+                    message
                 })
             }
         }
@@ -487,12 +522,25 @@ impl Db {
         };
         let limits = Limits {
             max_rows: CATALOG_ROWS,
+            max_bytes: CATALOG_BYTES,
             ..self.limits(None, None)
         };
         let out = self
             .transaction(c, database, true, &[stmt], false, limits)
             .await?;
         Ok(out.first().map(Outcome::objects).unwrap_or_default())
+    }
+
+    fn read_only(&self, c: &Conn) -> String {
+        let why = if c.prod {
+            "a prod connection".to_owned()
+        } else {
+            format!("capped at {}", c.tier(self.settings.tier).name())
+        };
+        format!(
+            "{} is read-only here ({why}); exec/batch cannot run on it",
+            c.name
+        )
     }
 
     /// Whether `v` may run on `c`.
@@ -516,7 +564,8 @@ impl Db {
         }
         if v.full_table && !allow_full_table {
             return Err(format!(
-                "{} without WHERE hits the whole table; pass allow_full_table: true if intended",
+                "{}: an UPDATE or DELETE without WHERE hits the whole table; pass \
+                 allow_full_table: true if intended",
                 v.statement.to_uppercase()
             ));
         }
@@ -536,7 +585,8 @@ impl Db {
             );
             o.insert("tier".into(), self.settings.tier.name().into());
         }
-        let line: String = entry.to_string().chars().take(8000).collect();
+        let line = self.redactor.clean(&entry.to_string());
+        let line: String = line.chars().take(8000).collect();
         let dir = self.audit_log.parent().unwrap_or(std::path::Path::new("."));
         let _ = tunnel::create_private_dir(dir).and_then(|()| {
             std::fs::OpenOptions::new()
@@ -571,6 +621,7 @@ impl Db {
             database: c.database.clone(),
             path: c.path.as_ref().map(|p| p.display().to_string()),
             tunnel: c.tunnel.as_ref().map(|t| tunnel::status(name, t)),
+            max_tier_ignored: c.max_tier_ignored.map(|t| t.name().to_owned()),
             error: None,
         }
     }
@@ -719,6 +770,9 @@ impl Db {
         allow_full: bool,
         max_rows: Option<usize>,
     ) -> Result<BatchResult, String> {
+        if c.tier(self.settings.tier) < Tier::Unsafe {
+            return Err(self.read_only(c));
+        }
         let mut verdicts = Vec::with_capacity(stmts.len());
         for (i, st) in stmts.iter().enumerate() {
             let at = |e: String| {
@@ -1072,6 +1126,25 @@ impl Db {
         let sql = args.sql.trim().trim_end_matches(';').to_owned();
         let analyze = args.analyze == Some(true);
         let db = args.database.as_deref();
+        let inner = sqlguard::classify(c.engine, &sql).map_err(|e| e.0)?;
+        if analyze && inner.class != Tier::Safe {
+            return Err(format!(
+                "analyze runs the statement, so only plain reads; this is {}",
+                inner.describe()
+            ));
+        }
+        self.check(c, &inner, false)?;
+        if analyze {
+            // ANALYZE executes the statement (inside a READ ONLY transaction): tier unsafe, like
+            // any statement that does work beyond planning.
+            let run = Verdict {
+                class: Tier::Unsafe,
+                statement: "explain".into(),
+                full_table: false,
+                reason: "ANALYZE executes the statement".into(),
+            };
+            self.check(c, &run, false)?;
+        }
         let stmt = match c.engine {
             Engine::Postgres if analyze => format!("EXPLAIN (ANALYZE, BUFFERS) {sql}"),
             Engine::Postgres => format!("EXPLAIN {sql}"),
@@ -1092,28 +1165,6 @@ impl Db {
                 );
             }
         };
-        let inner = sqlguard::classify(c.engine, &sql).map_err(|e| e.0)?;
-        // ANALYZE executes the statement: at least a write, whatever the engine's syntax.
-        let outer = Verdict {
-            class: if analyze { Tier::Unsafe } else { Tier::Safe },
-            statement: "explain".into(),
-            full_table: false,
-            reason: if analyze {
-                "ANALYZE executes the statement".into()
-            } else {
-                String::new()
-            },
-        };
-        let readonly = outer.class == Tier::Safe && inner.class == Tier::Safe;
-        self.check(
-            c,
-            if outer.class >= inner.class {
-                &outer
-            } else {
-                &inner
-            },
-            false,
-        )?;
         let t0 = Instant::now();
         let limits = Limits {
             max_rows: 2000,
@@ -1123,9 +1174,7 @@ impl Db {
             sql: stmt,
             params: args.params.unwrap_or_default(),
         };
-        let out = self
-            .transaction(c, db, readonly, &[st], false, limits)
-            .await?;
+        let out = self.transaction(c, db, true, &[st], false, limits).await?;
         let plan = out
             .first()
             .map(|o| {

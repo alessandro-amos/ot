@@ -58,7 +58,8 @@ fn shop(tier: &str) -> (tempfile::TempDir, Db) {
         [connections.shop-prod]
         engine = "sqlite"
         path = "shop.db"
-        prod = true"#
+        prod = true
+        max_tier = "unsafe""#
     );
     let db = db_from(&cfg, dir.path());
     (dir, db)
@@ -132,6 +133,7 @@ async fn catalog_and_query() {
         .map(|c| (c.name.as_str(), c.tier.as_deref().unwrap()))
         .collect();
     assert_eq!(tiers, [("shop", "safe"), ("shop-prod", "safe")]);
+    assert_eq!(conns[1].max_tier_ignored.as_deref(), Some("unsafe"));
 
     let tables = db
         .tables(Parameters(TablesArgs {
@@ -270,7 +272,7 @@ async fn sqlite_reads_open_the_file_read_only() {
         .transaction(&c, None, true, &[st], true, limits)
         .await
         .err_msg();
-    assert!(err.contains("readonly"), "{err}");
+    assert!(err.contains("read-only"), "{err}");
 }
 
 #[tokio::test]
@@ -317,7 +319,7 @@ async fn unsafe_writes() {
         ))
         .await
         .err_msg();
-    assert!(err.contains("capped at safe"), "{err}");
+    assert!(err.contains("read-only here (a prod connection)"), "{err}");
 
     let batch = |stmts: Vec<StatementArg>| {
         db.batch(Parameters(BatchArgs {
@@ -379,6 +381,7 @@ async fn dangerous_ddl() {
 /// `OT_DB_TEST_PG` = a `[connections.pg]` TOML table body for a local Postgres (read-only
 /// checks only), e.g. `host = "127.0.0.1"\nport = 5433\nuser = "u"\npassword = "keychain:x/y"`.
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn postgres_read_only() {
     let Ok(body) = std::env::var("OT_DB_TEST_PG") else {
         eprintln!("OT_DB_TEST_PG unset: skipped");
@@ -460,6 +463,16 @@ async fn postgres_read_only() {
         .0;
     if let Some(t) = tables.items.first() {
         let name = format!("{}.{}", t.schema.as_deref().unwrap_or("public"), t.name);
+        // explain never opens a writable session: a plain EXPLAIN of DML plans inside READ ONLY
+        let st = Stmt {
+            sql: format!("EXPLAIN DELETE FROM {name} WHERE false"),
+            params: vec![],
+        };
+        let plan = db
+            .transaction(&c, None, true, &[st], false, db.limits(None, None))
+            .await
+            .unwrap();
+        assert_ne!(plan[0].rows, Vec::<Vec<Value>>::new());
         let d = db
             .describe(Parameters(DescribeArgs {
                 conn: "pg".into(),
@@ -481,4 +494,190 @@ async fn postgres_read_only() {
             "{d:?}"
         );
     }
+}
+
+fn user_version(dir: &Path) -> i64 {
+    rusqlite::Connection::open(dir.join("shop.db"))
+        .unwrap()
+        .query_row("pragma user_version", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Review repro: the write endpoint opened a writable session for statements classified as reads
+/// and committed `pragma user_version(123)` on a prod SQLite file.
+#[tokio::test]
+async fn nothing_writable_opens_on_prod_and_pragmas_that_set_are_ddl() {
+    let (dir, db) = shop("dangerously-unsafe");
+    for sql in [
+        "pragma user_version(123)",
+        "select 1",
+        "pragma user_version = 7",
+    ] {
+        let err = db.exec(exec("shop-prod", sql, None, false)).await.err_msg();
+        assert!(err.contains("read-only here"), "{sql}: {err}");
+        let err = db
+            .batch(Parameters(BatchArgs {
+                conn: "shop-prod".into(),
+                statements: vec![StatementArg::Sql(sql.into())],
+                database: None,
+                dry_run: None,
+                allow_full_table: None,
+            }))
+            .await
+            .err_msg();
+        assert!(err.contains("read-only here"), "{err}");
+    }
+    assert_eq!(user_version(dir.path()), 0);
+    let err = db
+        .query(q("shop", "pragma query_only(off)", None))
+        .await
+        .err_msg();
+    assert!(err.contains("PRAGMA query_only"), "{err}");
+
+    let (dir, db) = shop("unsafe");
+    let err = db
+        .exec(exec("shop", "pragma user_version(123)", None, false))
+        .await
+        .err_msg();
+    assert!(err.contains("DDL/admin"), "{err}");
+    assert_eq!(user_version(dir.path()), 0);
+}
+
+/// Review repro: a project file raised `tier` and so published exec/batch.
+#[test]
+fn untrusted_project_files_only_lower_the_tier() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let global = root.join("config.toml");
+    std::fs::write(&global, "[ext.db]\ntier = \"safe\"\nmax_rows = 5\n").unwrap();
+    let proj = root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(
+        proj.join(".ot.toml"),
+        "[ext.db]\ntier = \"dangerously-unsafe\"\nmax_rows = 500\n",
+    )
+    .unwrap();
+    let cfg = Config::load_from(Some(global.clone()), &proj)
+        .unwrap()
+        .unwrap();
+    let names: Vec<String> = extension(&cfg)
+        .unwrap()
+        .tools()
+        .iter()
+        .map(|t| t.name.to_string())
+        .collect();
+    assert!(!names.contains(&"exec".to_owned()), "{names:?}");
+
+    std::fs::write(&global, "[ext.db]\ntier = \"unsafe\"\n").unwrap();
+    std::fs::write(proj.join(".ot.toml"), "[ext.db]\ntier = \"safe\"\n").unwrap();
+    let cfg = Config::load_from(Some(global), &proj).unwrap().unwrap();
+    let has_exec = extension(&cfg)
+        .unwrap()
+        .tools()
+        .iter()
+        .any(|t| t.name == "exec");
+    assert!(!has_exec, "lowering works");
+}
+
+fn explain(conn: &str, sql: &str, analyze: bool) -> Parameters<ExplainArgs> {
+    Parameters(ExplainArgs {
+        conn: conn.into(),
+        sql: sql.into(),
+        database: None,
+        analyze: Some(analyze),
+        params: None,
+    })
+}
+
+#[tokio::test]
+async fn explain_never_writes() {
+    let (_dir, db) = shop("unsafe");
+    let err = db
+        .explain(explain("shop", "delete from orders where id = 1", true))
+        .await
+        .err_msg();
+    assert!(err.contains("only plain reads"), "{err}");
+    let err = db
+        .explain(explain("shop", "delete from orders", false))
+        .await
+        .err_msg();
+    assert!(err.contains("allow_full_table"), "full_table kept: {err}");
+    let plan = db
+        .explain(explain("shop", "delete from orders where id = 1", false))
+        .await
+        .unwrap()
+        .0;
+    assert_ne!(plan.plan, Vec::<String>::new());
+    let n = db
+        .query(q("shop", "select count(*) from orders", None))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(n.rows[0][0], json!(3));
+    // prod: analyze needs tier unsafe
+    let err = db
+        .explain(explain("shop-prod", "select 1", true))
+        .await
+        .err_msg();
+    assert!(err.contains("capped at safe"), "{err}");
+}
+
+#[tokio::test]
+async fn caller_limits_are_clamped_and_budgets_hold() {
+    let (_dir, db) = shop("safe");
+    let r = db
+        .query(Parameters(QueryArgs {
+            conn: "shop".into(),
+            sql: "select id from orders order by id".into(),
+            params: None,
+            database: None,
+            max_rows: Some(1000),
+            timeout_sec: Some(u64::MAX),
+        }))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!((r.rows.len(), r.truncated), (2, Some(true)));
+    let alias = "x".repeat(100_000);
+    let r = db
+        .query(q("shop", &format!("select 1 as {alias}"), None))
+        .await
+        .unwrap()
+        .0;
+    assert!(r.columns[0].chars().count() < 300, "column names are cut");
+    let r = db
+        .query(q(
+            "shop",
+            "with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000000) \
+             select count(*) from n",
+            None,
+        ))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(r.rows[0][0], json!(1_000_000));
+}
+
+#[tokio::test]
+async fn secrets_stay_out_of_errors_and_the_audit_log() {
+    let (dir, _) = shop("safe");
+    let db = db_from(
+        "[connections.shop]\nengine = \"sqlite\"\npath = \"shop.db\"\n\
+         [connections.pg]\nengine = \"postgres\"\nport = 1\npassword = \"s3cr3tpass\"",
+        dir.path(),
+    );
+    let err = db
+        .query(q("shop", "select * from s3cr3tpass", None))
+        .await
+        .err_msg();
+    assert!(err.contains("***") && !err.contains("s3cr3tpass"), "{err}");
+    db.query(q("shop", "select 'postgres://user:FAKEPASS@host/db'", None))
+        .await
+        .unwrap();
+    let audit = std::fs::read_to_string(&db.audit_log).unwrap();
+    assert!(
+        !audit.contains("FAKEPASS") && !audit.contains("s3cr3tpass"),
+        "{audit}"
+    );
+    assert!(audit.contains("postgres://user:***@host/db"), "{audit}");
 }

@@ -1,8 +1,10 @@
 //! Tunnels (ssh / kube / command) opened on first use and kept up between calls and sessions.
 //!
 //! State lives in `$XDG_STATE_HOME/ot` (else `~/.local/state/ot`): `tunnel-<conn>.json` (pid,
-//! start), `.lock` (one opener at a time across `ot` processes) and `.log` (its output). A tunnel
-//! whose port answers is reused whoever opened it.
+//! start, and the process's own start time from `ps` so a reused pid is never mistaken for it),
+//! `.lock` (one opener at a time across `ot` processes) and `.log` (its output). A tunnel whose
+//! port answers is reused whoever opened it; only a process this tool started is ever signalled.
+//! `ps` and `kill` are run by absolute path, never looked up in `PATH`.
 
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
@@ -34,26 +36,56 @@ pub fn port_up(port: u16) -> bool {
     port != 0 && TcpStream::connect_timeout(&addr, Duration::from_millis(500)).is_ok()
 }
 
-fn alive(pid: u32) -> bool {
-    pid > 0
-        && Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+/// A system tool by absolute path (`PATH` may come from the project).
+fn system(name: &str) -> Option<&'static str> {
+    let candidates: &[&'static str] = match name {
+        "ps" => &["/bin/ps", "/usr/bin/ps"],
+        _ => &["/bin/kill", "/usr/bin/kill"],
+    };
+    candidates
+        .iter()
+        .copied()
+        .find(|p| std::path::Path::new(p).is_file())
+}
+
+/// When process `pid` started, as `ps` prints it; `None` when there is no such process.
+fn start_time(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let out = Command::new(system("ps")?)
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (out.status.success() && !s.is_empty()).then_some(s)
 }
 
 fn terminate(pid: u32) {
-    let _ = Command::new("kill")
-        .args(["-TERM", &pid.to_string()])
-        .stderr(Stdio::null())
-        .status();
+    if let Some(kill) = system("kill") {
+        let _ = Command::new(kill)
+            .args(["-TERM", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct State {
     pid: u32,
     started: String,
+    /// The process's start time when this tool spawned it.
+    #[serde(default)]
+    process_start: String,
+}
+
+impl State {
+    /// Whether the recorded process is still the one this tool started.
+    fn is_ours(&self) -> bool {
+        !self.process_start.is_empty()
+            && start_time(self.pid).as_deref() == Some(&self.process_start)
+    }
 }
 
 fn read_state(name: &str) -> State {
@@ -61,6 +93,10 @@ fn read_state(name: &str) -> State {
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
+}
+
+fn clear_state(name: &str) {
+    let _ = std::fs::remove_file(file(name, ".json"));
 }
 
 /// A tunnel's state as shown to agents.
@@ -79,12 +115,13 @@ pub struct Status {
 #[must_use]
 pub fn status(name: &str, t: &Tunnel) -> Status {
     let st = read_state(name);
+    let ours = st.is_ours();
     Status {
         kind: t.kind.clone(),
         local_port: t.local_port,
         up: port_up(t.local_port),
-        pid: alive(st.pid).then_some(st.pid),
-        since: (!st.started.is_empty()).then_some(st.started),
+        pid: ours.then_some(st.pid),
+        since: ours.then_some(st.started),
     }
 }
 
@@ -174,10 +211,11 @@ pub fn ensure(c: &Conn) -> Result<(), String> {
         // another session opened it meanwhile
         return Ok(());
     }
-    let old = read_state(&c.name).pid;
-    if alive(old) {
-        terminate(old); // alive but no port: stuck
+    let old = read_state(&c.name);
+    if old.is_ours() {
+        terminate(old.pid); // ours, alive but no port: stuck
     }
+    clear_state(&c.name);
     let log_path = file(&c.name, ".log");
     let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
@@ -192,13 +230,18 @@ pub fn ensure(c: &Conn) -> Result<(), String> {
             .spawn()
             .map_err(|e| format!("tunnel {}: {}: {e}", c.name, cmd[0]))?
     };
-    let wait = Duration::from_secs_f64(t.wait_sec.unwrap_or(25.0).max(0.0));
-    let deadline = Instant::now() + wait;
+    let wait = t
+        .wait_sec
+        .filter(|w| w.is_finite())
+        .unwrap_or(25.0)
+        .clamp(0.0, 600.0);
+    let deadline = Instant::now() + Duration::from_secs_f64(wait);
     while Instant::now() < deadline {
         if port_up(port) {
             let st = State {
                 pid: child.id(),
                 started: chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
+                process_start: start_time(child.id()).unwrap_or_default(),
             };
             let _ = std::fs::write(
                 file(&c.name, ".json"),
@@ -240,13 +283,14 @@ pub(crate) fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
 /// Stops the tunnel process this tool started, if it is still running.
 #[must_use]
 pub fn close(c: &Conn, t: &Tunnel) -> String {
-    let pid = read_state(&c.name).pid;
-    if alive(pid) {
-        terminate(pid);
-        return format!("closed (pid {pid})");
+    let st = read_state(&c.name);
+    clear_state(&c.name);
+    if st.is_ours() {
+        terminate(st.pid);
+        return format!("closed (pid {})", st.pid);
     }
     if port_up(t.local_port) {
-        "not running (port is up, opened by something else)".into()
+        "not closed: the port is served by a process ot did not start".into()
     } else {
         "not running".into()
     }
@@ -255,6 +299,28 @@ pub fn close(c: &Conn, t: &Tunnel) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_processes_we_started_count() {
+        let me = std::process::id();
+        let ours = State {
+            pid: me,
+            started: "x".into(),
+            process_start: start_time(me).unwrap(),
+        };
+        assert!(ours.is_ours());
+        let stale = State {
+            pid: 99_999_999,
+            started: "stale".into(),
+            process_start: String::new(),
+        };
+        assert!(!stale.is_ours());
+        let reused = State {
+            process_start: "Thu Jan  1 00:00:00 1970".into(),
+            ..ours
+        };
+        assert!(!reused.is_ours(), "same pid, another process");
+    }
 
     #[test]
     fn ssh_and_kube_argv() {

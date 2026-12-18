@@ -15,7 +15,7 @@ use tiberius::{
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
-use super::{Failure, Limits, Outcome, Stmt, inserts, streams};
+use super::{Collector, Failure, Limits, Outcome, Stmt, inserts, streams};
 use crate::conn::{Conn, Engine};
 use crate::value;
 
@@ -170,12 +170,9 @@ async fn run(
     } else {
         client.query(sql, &refs).await?
     };
-    let cap = if readonly && streams(&first) {
-        limits.max_rows + 1
-    } else {
-        usize::MAX
-    };
-    let (mut out, keep) = read(stream, cap, limits, last).await?;
+    // reads stop at the budget; writes run to the end
+    let stop = readonly && streams(&first);
+    let (mut out, keep) = read(stream, stop, limits, last).await?;
     if readonly {
         out.rows_affected = None;
     }
@@ -185,15 +182,17 @@ async fn run(
     Ok((out, keep))
 }
 
-/// The first result set (at most `cap` rows) and our row count, the rest drained unless rows
-/// were left unread on the last statement.
+/// The first result set within the row/byte budget (with `stop`, reading ends there) and our row
+/// count, the rest drained unless rows were left unread on the last statement.
 async fn read(
     mut stream: QueryStream<'_>,
-    cap: usize,
+    stop: bool,
     limits: Limits,
     last: bool,
 ) -> tiberius::Result<(Outcome, bool)> {
     let mut out = Outcome::default();
+    let mut keep = Collector::new(limits);
+    let mut seen: u64 = 0;
     let mut types: Vec<ColumnType> = Vec::new();
     // result index of the statement's rows, and of the row count
     let (mut rows_at, mut count_at) = (None, None);
@@ -205,7 +204,7 @@ async fn read(
                     count_at = Some(m.result_index());
                 } else if rows_at.is_none() {
                     rows_at = Some(m.result_index());
-                    out.columns = Some(cols.iter().map(|c| c.name().to_owned()).collect());
+                    out.columns = Some(keep.columns(cols.iter().map(tiberius::Column::name)));
                     types = cols.iter().map(tiberius::Column::column_type).collect();
                 }
             }
@@ -217,8 +216,11 @@ async fn read(
                     .map(Value::from);
             }
             QueryItem::Row(r) if Some(r.result_index()) == rows_at => {
-                out.rows.push(row(&types, r, limits.max_cell));
-                if out.rows.len() >= cap {
+                seen += 1;
+                if keep.wants() {
+                    keep.push(row(&types, r, limits.max_cell));
+                }
+                if stop && !keep.wants() {
                     break;
                 }
             }
@@ -228,10 +230,9 @@ async fn read(
     if out.columns.is_some() {
         if count_at.is_none() {
             // like a cursor's rowcount after reading a result set
-            out.rows_affected = Some(out.rows.len() as u64);
+            out.rows_affected = Some(if stop { keep.rows.len() as u64 } else { seen });
         }
-        out.truncated = out.rows.len() > limits.max_rows;
-        out.rows.truncate(limits.max_rows);
+        keep.finish(&mut out);
     }
     if out.truncated && last {
         return Ok((out, false));
@@ -437,6 +438,7 @@ mod live {
         max_rows: 100,
         max_cell: 100,
         timeout: Duration::from_secs(5),
+        max_bytes: 1 << 20,
     };
 
     #[allow(clippy::too_many_lines)] // one scenario against one server

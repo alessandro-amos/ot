@@ -8,7 +8,7 @@ use rusqlite::types::{ToSqlOutput, ValueRef};
 use rusqlite::{Connection, OpenFlags, ToSql};
 use serde_json::Value;
 
-use super::{Failure, Limits, Outcome, Stmt, inserts, streams};
+use super::{Collector, Failure, Limits, Outcome, Stmt, inserts};
 use crate::conn::{Conn, Engine};
 use crate::value;
 
@@ -48,7 +48,7 @@ impl Session {
 
     pub async fn transaction(
         &mut self,
-        _readonly: bool,
+        readonly: bool,
         stmts: &[Stmt],
         commit: bool,
         limits: Limits,
@@ -59,7 +59,7 @@ impl Session {
             let conn = conn
                 .lock()
                 .map_err(|_| (0, Failure::broken("sqlite connection poisoned")))?;
-            transaction(&conn, &stmts, commit, limits)
+            transaction(&conn, readonly, &stmts, commit, limits)
         })
         .await
         .map_err(|e| (0, Failure::broken(e.to_string())))?
@@ -68,17 +68,20 @@ impl Session {
 
 fn transaction(
     conn: &Connection,
+    readonly: bool,
     stmts: &[Stmt],
     commit: bool,
     limits: Limits,
 ) -> Result<Vec<Outcome>, (usize, Failure)> {
-    let deadline = Instant::now() + limits.timeout;
+    let deadline = Instant::now()
+        .checked_add(limits.timeout)
+        .unwrap_or_else(Instant::now);
     conn.progress_handler(10_000, Some(move || Instant::now() > deadline));
     let fail = |i: usize| move |e: rusqlite::Error| (i, Failure::new(e.to_string()));
     conn.execute_batch("BEGIN").map_err(fail(0))?;
     let mut out = Vec::with_capacity(stmts.len());
     for (i, st) in stmts.iter().enumerate() {
-        match run(conn, st, limits) {
+        match run(conn, st, readonly, limits) {
             Ok(o) => out.push(o),
             Err(e) => {
                 let _ = conn.execute_batch("ROLLBACK");
@@ -93,39 +96,43 @@ fn transaction(
     Ok(out)
 }
 
-fn run(conn: &Connection, st: &Stmt, limits: Limits) -> rusqlite::Result<Outcome> {
+fn run(conn: &Connection, st: &Stmt, readonly: bool, limits: Limits) -> rusqlite::Result<Outcome> {
     let first = st.first_word(Engine::Sqlite);
     let mut stmt = conn.prepare(&st.engine_sql(Engine::Sqlite))?;
+    if readonly && !stmt.readonly() && stmt.is_explain() == 0 {
+        // a second fence after the classifier: SQLite knows what the statement does
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY),
+            Some("attempt to write in a read-only query".into()),
+        ));
+    }
     let params: Vec<Param> = st.params.iter().map(Param).collect();
     let params = rusqlite::params_from_iter(params.iter());
     let mut out = Outcome::default();
-    let readonly = stmt.readonly();
+    let writes = !stmt.readonly();
     if stmt.column_count() == 0 {
         let n = stmt.execute(params)?;
-        if !readonly {
+        if writes {
             out.rows_affected = Some(n as u64);
         }
     } else {
-        out.columns = Some(stmt.column_names().into_iter().map(str::to_owned).collect());
+        let mut keep = Collector::new(limits);
+        out.columns = Some(keep.columns(stmt.column_names()));
         let ncol = stmt.column_count();
         let mut rows = stmt.query(params)?;
-        let cap = if streams(&first) {
-            limits.max_rows + 1
-        } else {
-            usize::MAX
-        };
-        while out.rows.len() < cap {
-            let Some(row) = rows.next()? else { break };
-            out.rows.push(
-                (0..ncol)
+        while let Some(row) = rows.next()? {
+            if keep.wants() {
+                let cells = (0..ncol)
                     .map(|i| row.get_ref(i).map(|v| cell(v, limits.max_cell)))
-                    .collect::<rusqlite::Result<_>>()?,
-            );
+                    .collect::<rusqlite::Result<_>>()?;
+                keep.push(cells);
+            } else if !writes {
+                break;
+            }
         }
         drop(rows);
-        out.truncated = out.rows.len() > limits.max_rows;
-        out.rows.truncate(limits.max_rows);
-        if !readonly {
+        keep.finish(&mut out);
+        if writes {
             out.rows_affected = Some(conn.changes());
         }
     }

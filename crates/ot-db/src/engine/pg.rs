@@ -12,7 +12,9 @@ use postgres_types::{Format, FromSql, IsNull, Kind, ToSql, Type, to_sql_checked}
 use serde_json::Value;
 use tokio_postgres::{Client, Row};
 
-use super::{Failure, Limits, Outcome, Stmt, streams};
+use futures_util::TryStreamExt;
+
+use super::{Collector, Failure, Limits, Outcome, Stmt, streams};
 use crate::conn::{Conn, Engine};
 use crate::value;
 
@@ -98,53 +100,52 @@ async fn run(
     let stmt = txn.prepare(&st.engine_sql(Engine::Postgres)).await?;
     let params: Vec<Param> = st.params.iter().map(Param).collect();
     let mut out = Outcome::default();
+    let mut rows = Collector::new(limits);
     let has_rows = !stmt.columns().is_empty();
     if has_rows {
-        out.columns = Some(stmt.columns().iter().map(|c| c.name().to_owned()).collect());
+        out.columns = Some(rows.columns(stmt.columns().iter().map(tokio_postgres::Column::name)));
     }
-    let rows: Vec<Row> = if readonly && streams(&first) {
-        let portal = txn.bind_raw(&stmt, params.iter()).await?;
-        let limit = i32::try_from(limits.max_rows + 1).unwrap_or(i32::MAX);
-        collect(txn.query_portal_raw(&portal, limit).await?)
-            .await?
-            .0
-    } else {
-        let (rows, affected) = collect(txn.query_raw(&stmt, params.iter()).await?).await?;
-        if !readonly {
-            out.rows_affected = affected;
-        }
-        rows
-    };
-    if has_rows {
-        out.truncated = rows.len() > limits.max_rows;
-        out.rows = rows
-            .iter()
-            .take(limits.max_rows)
-            .map(|r| {
-                (0..r.len())
-                    .map(|i| {
-                        let ty = r.columns()[i].type_();
-                        r.get::<_, Raw>(i)
-                            .0
-                            .map_or(Value::Null, |b| decode(ty, &b, limits.max_cell))
-                    })
-                    .collect()
+    let decode_row = |r: &Row| -> Vec<Value> {
+        (0..r.len())
+            .map(|i| {
+                let ty = r.columns()[i].type_();
+                r.get::<_, Raw>(i)
+                    .0
+                    .map_or(Value::Null, |b| decode(ty, &b, limits.max_cell))
             })
-            .collect();
+            .collect()
+    };
+    if readonly && streams(&first) {
+        // a portal fetches at most one row more than can be kept
+        let portal = txn.bind_raw(&stmt, params.iter()).await?;
+        let limit = i32::try_from(limits.max_rows.saturating_add(1)).unwrap_or(i32::MAX);
+        let mut stream = std::pin::pin!(txn.query_portal_raw(&portal, limit).await?);
+        while let Some(r) = stream.try_next().await? {
+            if !rows.wants() {
+                break;
+            }
+            let row = decode_row(&r);
+            rows.push(row);
+        }
+    } else {
+        // writes run to the end (rows_affected); rows past the budget are dropped unread
+        let mut stream = std::pin::pin!(txn.query_raw(&stmt, params.iter()).await?);
+        while let Some(r) = stream.try_next().await? {
+            if rows.wants() {
+                let row = decode_row(&r);
+                rows.push(row);
+            } else if readonly {
+                break;
+            }
+        }
+        if !readonly {
+            out.rows_affected = stream.rows_affected();
+        }
+    }
+    if has_rows {
+        rows.finish(&mut out);
     }
     Ok(out)
-}
-
-async fn collect(
-    stream: tokio_postgres::RowStream,
-) -> Result<(Vec<Row>, Option<u64>), tokio_postgres::Error> {
-    use futures_util::TryStreamExt;
-    let mut stream = std::pin::pin!(stream);
-    let mut rows = Vec::new();
-    while let Some(r) = stream.try_next().await? {
-        rows.push(r);
-    }
-    Ok((rows, stream.rows_affected()))
 }
 
 fn message(e: &tokio_postgres::Error) -> String {
@@ -250,7 +251,9 @@ fn utf8(b: &[u8]) -> Option<&str> {
 
 fn decode_opt(ty: &Type, b: &[u8], max_cell: usize) -> Option<Value> {
     match ty.kind() {
-        Kind::Array(member) => return array(member, b, max_cell),
+        Kind::Array(member) => {
+            return array(member, b, max_cell).map(|v| value::json(v, max_cell));
+        }
         Kind::Domain(inner) => return decode_opt(inner, b, max_cell),
         Kind::Enum(_) => return Some(value::text(utf8(b)?, max_cell)),
         _ => {}

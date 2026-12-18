@@ -10,7 +10,7 @@ use mysql_async::prelude::{Protocol, Queryable};
 use mysql_async::{Column, Opts, OptsBuilder, Params, QueryResult, Row};
 use serde_json::Value;
 
-use super::{Failure, Limits, Outcome, Stmt, inserts, streams};
+use super::{Collector, Failure, Limits, Outcome, Stmt, inserts, streams};
 use crate::conn::{Conn, Engine};
 use crate::value;
 
@@ -172,16 +172,13 @@ async fn run(
 ) -> mysql_async::Result<(Outcome, Keep)> {
     let first = st.first_word(Engine::Mysql);
     let sql = st.engine_sql(Engine::Mysql);
-    let cap = if readonly && streams(&first) {
-        limits.max_rows + 1
-    } else {
-        usize::MAX
-    };
+    // reads stop at the budget; writes run to the end
+    let stop = readonly && streams(&first);
     let (mut out, keep) = if st.params.is_empty() {
-        read(conn.query_iter(sql).await?, cap, limits, last).await?
+        read(conn.query_iter(sql).await?, stop, limits, last).await?
     } else {
         let params = Params::Positional(st.params.iter().map(param).collect());
-        read(conn.exec_iter(sql, params).await?, cap, limits, last).await?
+        read(conn.exec_iter(sql, params).await?, stop, limits, last).await?
     };
     if !inserts(&first) || readonly {
         out.last_insert_id = None;
@@ -192,11 +189,12 @@ async fn run(
     Ok((out, keep))
 }
 
-/// The first result set: at most `cap` rows read, the rest of the reply drained unless rows were
-/// left unread on the last statement (then the connection is dropped instead).
+/// The first result set within the row/byte budget (with `stop`, reading ends there), the rest
+/// of the reply drained unless rows were left unread on the last statement (then the connection
+/// is dropped instead).
 async fn read<P: Protocol + Unpin>(
     mut result: QueryResult<'_, 'static, P>,
-    cap: usize,
+    stop: bool,
     limits: Limits,
     last: bool,
 ) -> mysql_async::Result<(Outcome, Keep)> {
@@ -210,22 +208,27 @@ async fn read<P: Protocol + Unpin>(
                 .filter(|&id| id > 0)
                 .map(Value::from);
         } else {
-            out.columns = Some(cols.iter().map(|c| c.name_str().into_owned()).collect());
-            while out.rows.len() < cap {
-                let Some(row) = stream.try_next().await? else {
+            let mut keep = Collector::new(limits);
+            let names: Vec<String> = cols.iter().map(|c| c.name_str().into_owned()).collect();
+            out.columns = Some(keep.columns(names.iter().map(String::as_str)));
+            let mut seen: u64 = 0;
+            while let Some(row) = stream.try_next().await? {
+                seen += 1;
+                if keep.wants() {
+                    keep.push(
+                        cols.iter()
+                            .zip(row.unwrap())
+                            .map(|(c, v)| cell(c, v, limits.max_cell))
+                            .collect(),
+                    );
+                }
+                if stop && !keep.wants() {
                     break;
-                };
-                out.rows.push(
-                    cols.iter()
-                        .zip(row.unwrap())
-                        .map(|(c, v)| cell(c, v, limits.max_cell))
-                        .collect(),
-                );
+                }
             }
             // like a cursor's rowcount after reading a result set
-            out.rows_affected = Some(out.rows.len() as u64);
-            out.truncated = out.rows.len() > limits.max_rows;
-            out.rows.truncate(limits.max_rows);
+            out.rows_affected = Some(if stop { keep.rows.len() as u64 } else { seen });
+            keep.finish(&mut out);
         }
     }
     if out.truncated && last {
@@ -459,6 +462,7 @@ mod live {
         max_rows: 100,
         max_cell: 100,
         timeout: Duration::from_secs(5),
+        max_bytes: 1 << 20,
     };
 
     #[tokio::test]

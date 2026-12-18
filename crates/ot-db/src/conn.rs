@@ -16,16 +16,22 @@
 //! password = "env:APP_PW"  # env:VAR | keychain:[service/]account | file:path | cmd:shell | literal
 //! database = "app"
 //! local = true
-//! # prod = true           # capped at safe unless max_tier says otherwise
-//! # max_tier = "safe"
+//! # prod = true           # never writable: capped at safe whatever max_tier says
+//! # max_tier = "safe"     # lowers this connection's ceiling
 //! # dotenv = { file = ".env", var = "DATABASE_URL" }
 //! # tunnel = { kind = "ssh", host = "bastion", local_port = 15432, target = "10.0.0.5:5432" }
 //! ```
 //!
-//! Trust: a project `.ot.toml` comes with whatever repository is opened, so it may not run
-//! commands (`cmd:` secrets, tunnels), read the user's keychain (`keychain:` secrets, which it could
-//! otherwise send to a host it chooses), nor change a connection the global file defines (a project
-//! could otherwise lift `prod` or `max_tier`). Those come only from the global file.
+//! Trust: a project `.ot.toml` comes with whatever repository is opened, so unless the global file
+//! trusts it ([`Layer::trusted`]) it may:
+//! - only lower `tier`, `max_rows`, `timeout_sec` and `max_cell`, never raise them;
+//! - not run commands (`cmd:` secrets, tunnels) nor read the user's keychain (`keychain:` secrets,
+//!   which it could otherwise send to a host it chooses);
+//! - not change a connection a trusted file defines (it could otherwise lift `prod` or `max_tier`);
+//! - name files (`path`, `dotenv.file`, `file:` secrets) only inside its own directory, written
+//!   as plain relative paths (no `~`, `$VAR`, absolute paths or `..`).
+//!
+//! Secrets are resolved when a connection opens, never at startup.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -73,6 +79,9 @@ impl Engine {
         }
     }
 }
+
+/// Longest statement timeout a config may set.
+pub const MAX_TIMEOUT_SEC: u64 = 24 * 3600;
 
 /// Server-wide settings.
 #[derive(Debug, Clone)]
@@ -155,7 +164,14 @@ pub struct Origin {
     pub trusted: bool,
 }
 
-/// A ready-to-use connection description (secrets still unresolved: they are read on connect).
+/// A credential: a reference (`env:`, `keychain:`, `file:`, `cmd:`) until [`Conn::resolved`].
+#[derive(Debug, Clone)]
+enum Secret {
+    Spec(String),
+    Value(String),
+}
+
+/// A ready-to-use connection description (secrets still unresolved: see [`Conn::resolved`]).
 #[derive(Debug, Clone)]
 pub struct Conn {
     pub name: String,
@@ -164,14 +180,18 @@ pub struct Conn {
     pub local: bool,
     pub prod: bool,
     pub max_tier: Option<Tier>,
+    /// `max_tier` written on a `prod` connection above `safe`: ignored.
+    pub max_tier_ignored: Option<Tier>,
     pub tunnel: Option<Tunnel>,
     /// sqlite only.
     pub path: Option<PathBuf>,
     pub host: String,
     pub port: u16,
+    /// The user name; a reference (`user = "env:…"`) is only known after [`Conn::resolved`].
     pub user: Option<String>,
+    user_secret: Option<Secret>,
     pub database: Option<String>,
-    password: Option<String>,
+    password: Option<Secret>,
     pub origin: Origin,
 }
 
@@ -194,9 +214,15 @@ pub fn load(layers: &[(&Layer, &toml::Table)]) -> Result<(Settings, Connections)
             let bad = |what: &str| format!("{}: `ext.db.{key}` {what}", layer.path.display());
             match key.as_str() {
                 "enabled" => {}
+                // An untrusted file may only lower these.
                 "tier" => {
                     let s = value.as_str().ok_or_else(|| bad("must be a string"))?;
-                    settings.tier = Tier::parse(s).map_err(|e| bad(&e))?;
+                    let t = Tier::parse(s).map_err(|e| bad(&e))?;
+                    settings.tier = if layer.trusted {
+                        t
+                    } else {
+                        settings.tier.min(t)
+                    };
                 }
                 "max_rows" | "timeout_sec" | "max_cell" => {
                     let n = value
@@ -204,10 +230,18 @@ pub fn load(layers: &[(&Layer, &toml::Table)]) -> Result<(Settings, Connections)
                         .and_then(|n| usize::try_from(n).ok())
                         .filter(|&n| n > 0)
                         .ok_or_else(|| bad("must be a positive integer"))?;
+                    let lower = |old: usize| if layer.trusted { n } else { old.min(n) };
                     match key.as_str() {
-                        "max_rows" => settings.max_rows = n,
-                        "timeout_sec" => settings.timeout_sec = n as u64,
-                        _ => settings.max_cell = n,
+                        "max_rows" => settings.max_rows = lower(settings.max_rows),
+                        "timeout_sec" => {
+                            let max = usize::try_from(MAX_TIMEOUT_SEC).unwrap_or(usize::MAX);
+                            if n > max {
+                                return Err(bad(&format!("must be at most {max}")));
+                            }
+                            let old = usize::try_from(settings.timeout_sec).unwrap_or(max);
+                            settings.timeout_sec = lower(old) as u64;
+                        }
+                        _ => settings.max_cell = lower(settings.max_cell),
                     }
                 }
                 "connections" => {
@@ -275,20 +309,34 @@ fn deep_merge(into: &mut toml::Table, from: &toml::Table) {
 }
 
 impl Conn {
+    #[allow(clippy::too_many_lines)]
     fn build(name: &str, table: toml::Table, origin: Origin) -> Result<Self, String> {
         let item: Item = toml::Value::Table(table)
             .try_into()
             .map_err(|e: toml::de::Error| format!("{name}: {}", e.message()))?;
-        let max_tier = match &item.max_tier {
+        let written = match &item.max_tier {
             Some(t) => Some(Tier::parse(t).map_err(|e| format!("{name}: {e}"))?),
-            None => item.prod.then_some(Tier::Safe),
+            None => None,
+        };
+        // production is never writable from ot
+        let (max_tier, max_tier_ignored) = if item.prod {
+            (Some(Tier::Safe), written.filter(|&t| t > Tier::Safe))
+        } else {
+            (written, None)
         };
         for spec in [&item.password, &item.user].into_iter().flatten() {
             check_secret_trust(spec, &origin)?;
         }
+        if item.tunnel.is_some() && !origin.trusted {
+            return Err(format!(
+                "{name}: tunnels are only allowed in the global config ({})",
+                origin.source.display()
+            ));
+        }
         let mut url = item.url.clone();
         if let Some(de) = &item.dotenv {
-            let path = resolve_path(&origin.dir, de.file.as_deref().unwrap_or(".env"));
+            let path = resolve_path(&origin, de.file.as_deref().unwrap_or(".env"))
+                .map_err(|e| format!("{name}: {e}"))?;
             let values = read_dotenv(&path).map_err(|e| format!("{name}: {e}"))?;
             let var = de.var.as_deref().unwrap_or("DATABASE_URL");
             url = Some(
@@ -319,21 +367,26 @@ impl Conn {
             local: item.local,
             prod: item.prod,
             max_tier,
+            max_tier_ignored,
             tunnel: item.tunnel,
             path: None,
             host: String::new(),
             port: 0,
             user: None,
+            user_secret: None,
             database: None,
             password: None,
             origin,
         };
         if engine == Engine::Sqlite {
+            if conn.tunnel.is_some() {
+                return Err(format!("{name}: a sqlite connection cannot have a tunnel"));
+            }
             let raw = sqlite_path(item.path.as_deref(), parts.as_ref());
             if raw.is_empty() {
                 return Err(format!("{name}: sqlite needs `path`"));
             }
-            conn.path = Some(resolve_path(&conn.origin.dir, &raw));
+            conn.path = Some(resolve_path(&conn.origin, &raw).map_err(|e| format!("{name}: {e}"))?);
             return Ok(conn);
         }
         let p = parts.as_ref();
@@ -350,41 +403,76 @@ impl Conn {
             .filter(|&n| n != 0)
             .or_else(|| p.and_then(url::Url::port))
             .unwrap_or_else(|| engine.default_port());
-        conn.user = match item.user.filter(|u| !u.is_empty()) {
-            Some(spec) => {
-                resolve_secret(&spec, &conn.origin).map_err(|e| format!("{name}: {e}"))?
-            }
-            None => p.map(|u| decode(u.username())).filter(|u| !u.is_empty()),
-        };
+        match item.user.filter(|u| !u.is_empty()) {
+            Some(spec) if is_reference(&spec) => conn.user_secret = Some(Secret::Spec(spec)),
+            Some(user) => conn.user = Some(user),
+            None => conn.user = p.map(|u| decode(u.username())).filter(|u| !u.is_empty()),
+        }
         conn.database = item.database.or_else(|| {
             p.map(|u| decode(u.path().trim_start_matches('/')))
                 .filter(|d| !d.is_empty())
         });
-        conn.password = item
-            .password
-            .or_else(|| p.and_then(url::Url::password).map(decode));
+        conn.password = match item.password {
+            Some(spec) if is_reference(&spec) => Some(Secret::Spec(spec)),
+            Some(value) => Some(Secret::Value(value)),
+            None => p
+                .and_then(url::Url::password)
+                .map(|pw| Secret::Value(decode(pw))),
+        };
         if let Some(t) = &conn.tunnel {
-            if !conn.origin.trusted {
-                return Err(format!(
-                    "{name}: tunnels are only allowed in the global config ({})",
-                    conn.origin.source.display()
-                ));
-            }
             conn.host = "127.0.0.1".into();
             conn.port = t.local_port;
         }
         Ok(conn)
     }
 
-    /// The password, resolving `env:`/`keychain:`/`file:`/`cmd:` now.
+    /// The password: a literal, or the value [`Conn::resolved`] read.
     ///
     /// # Errors
-    /// The secret cannot be read.
+    /// The connection was not resolved and its password is a reference.
     pub fn password(&self) -> Result<Option<String>, String> {
-        match self.password.as_deref() {
-            None | Some("") => Ok(self.password.clone()),
-            Some(spec) => resolve_secret(spec, &self.origin),
+        match &self.password {
+            None => Ok(None),
+            Some(Secret::Value(v)) => Ok(Some(v.clone())),
+            Some(Secret::Spec(_)) => Err(format!("{}: password not resolved", self.name)),
         }
+    }
+
+    /// Literal secrets written in config (to redact them from messages).
+    #[must_use]
+    pub fn literal_secrets(&self) -> Vec<String> {
+        match &self.password {
+            Some(Secret::Value(v)) => vec![v.clone()],
+            _ => Vec::new(),
+        }
+    }
+
+    /// A copy with the user and password references read now (`env:`, `keychain:`, `file:`,
+    /// `cmd:`), and the secret values read, so callers can redact them.
+    ///
+    /// # Errors
+    /// A secret cannot be read.
+    pub fn resolved(&self) -> Result<(Self, Vec<String>), String> {
+        let mut c = self.clone();
+        let mut secrets = Vec::new();
+        if let Some(Secret::Spec(spec)) = &self.user_secret {
+            let user =
+                resolve_secret(spec, &self.origin).map_err(|e| format!("{}: {e}", self.name))?;
+            secrets.extend(user.clone());
+            c.user = user;
+            c.user_secret = None;
+        }
+        match &self.password {
+            Some(Secret::Spec(spec)) => {
+                let pw = resolve_secret(spec, &self.origin)
+                    .map_err(|e| format!("{}: {e}", self.name))?;
+                secrets.extend(pw.clone());
+                c.password = pw.map(Secret::Value);
+            }
+            Some(Secret::Value(v)) => secrets.push(v.clone()),
+            None => {}
+        }
+        Ok((c, secrets))
     }
 
     /// This connection's ceiling under a server at `server`.
@@ -430,9 +518,34 @@ fn decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// A path from config, relative to the file that wrote it. A trusted file may use `~`, `$VAR`,
+/// `${VAR}` (unset variables stay as written) and absolute paths; an untrusted one only a plain
+/// relative path inside its own directory.
+///
+/// # Errors
+/// An untrusted path that is absolute, uses `~`/`$` or leaves the directory.
+pub fn resolve_path(origin: &Origin, value: &str) -> Result<PathBuf, String> {
+    if !origin.trusted {
+        let p = Path::new(value);
+        let plain = p.components().all(|c| {
+            matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        });
+        if !plain || value.contains('$') || value.starts_with('~') {
+            return Err(format!(
+                "{value:?}: a project file may only name files inside its own directory ({})",
+                origin.source.display()
+            ));
+        }
+        return Ok(origin.dir.join(p));
+    }
+    Ok(expand_path(&origin.dir, value))
+}
+
 /// `~`, `$VAR` and `${VAR}` expanded (unset variables stay as written); relative to `dir`.
-#[must_use]
-pub fn resolve_path(dir: &Path, value: &str) -> PathBuf {
+fn expand_path(dir: &Path, value: &str) -> PathBuf {
     let mut s = String::new();
     let mut rest = value;
     while let Some(i) = rest.find('$') {
@@ -475,6 +588,11 @@ const SECRET_KINDS: &[&str] = &["env", "keychain", "file", "cmd"];
 const TRUSTED_ONLY: &[&str] = &["keychain", "cmd"];
 const KEYCHAIN_SERVICE: &str = "ot";
 
+fn is_reference(spec: &str) -> bool {
+    spec.split_once(':')
+        .is_some_and(|(k, _)| SECRET_KINDS.contains(&k))
+}
+
 fn check_secret_trust(spec: &str, origin: &Origin) -> Result<(), String> {
     match spec.split_once(':') {
         Some((kind, _)) if TRUSTED_ONLY.contains(&kind) && !origin.trusted => Err(format!(
@@ -503,21 +621,18 @@ pub fn resolve_secret(spec: &str, origin: &Origin) -> Result<Option<String>, Str
             .map(Some)
             .map_err(|_| format!("environment variable {rest} is not set")),
         "keychain" => keychain_get(rest).map(Some),
-        "file" => std::fs::read_to_string(resolve_path(&origin.dir, rest))
+        "file" => std::fs::read_to_string(resolve_path(origin, rest)?)
             .map(|s| Some(s.trim().to_owned()))
-            .map_err(|e| format!("secret file {rest}: {e}")),
+            .map_err(|e| format!("secret file {rest}: {}", e.kind())),
         _ => {
             let out = std::process::Command::new("/bin/sh")
                 .args(["-c", rest])
                 .stdin(std::process::Stdio::null())
                 .output()
                 .map_err(|e| format!("secret command: {e}"))?;
+            // its output may hold the secret: never shown
             if !out.status.success() {
-                let err = String::from_utf8_lossy(&out.stderr);
-                return Err(format!(
-                    "secret command failed: {}",
-                    err.trim().chars().take(300).collect::<String>()
-                ));
+                return Err(format!("secret command failed ({})", out.status));
             }
             Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_owned()))
         }
@@ -615,6 +730,8 @@ mod tests {
                 "/repo/.ot.toml",
                 false,
                 r#"tier = "unsafe"
+                max_rows = 50
+                timeout_sec = 3
                 [connections.b]
                 engine = "postgres"
                 password = "cmd:echo hi"
@@ -631,8 +748,8 @@ mod tests {
                 max_tier = "dangerously-unsafe""#,
             ),
         ]);
-        assert_eq!(s.max_rows, 5);
-        assert_eq!(s.tier, Tier::Unsafe);
+        // an untrusted file only lowers
+        assert_eq!((s.tier, s.max_rows, s.timeout_sec), (Tier::Safe, 5, 3));
         let a = conns["a"].as_ref().unwrap();
         assert_eq!(
             a.path.as_deref(),
@@ -650,7 +767,7 @@ mod tests {
         assert!(err("prod").contains("cannot change it"), "{}", err("prod"));
         let e = conns["e"].as_ref().unwrap();
         assert!(!e.origin.trusted);
-        assert_eq!(e.password, Some("env:CMT_T_PW".into()));
+        assert!(matches!(&e.password, Some(Secret::Spec(p)) if p == "env:CMT_T_PW"));
         assert!(resolve_secret("cmd:echo hi", &e.origin).is_err());
         assert_eq!(
             resolve_secret("plain", &e.origin).unwrap().as_deref(),
@@ -672,6 +789,7 @@ mod tests {
         let c = conns["prod"].as_ref().unwrap();
         assert_eq!((c.host.as_str(), c.port), ("127.0.0.1", 15432));
         assert_eq!(c.tier(Tier::Dangerous), Tier::Safe, "prod caps at safe");
+        assert_eq!(c.max_tier_ignored, None);
         assert_eq!(c.user.as_deref(), Some("readonly"));
         assert_eq!(c.database.as_deref(), Some("app"));
     }
@@ -687,7 +805,7 @@ mod tests {
         let cfg = d.path().join(".ot.toml");
         let (_, conns) = load_layers(&[layer(
             cfg.to_str().unwrap(),
-            false,
+            true,
             r#"[connections.x]
             dotenv = {}
             [connections.p]
@@ -741,23 +859,132 @@ mod tests {
     }
 
     #[test]
-    fn paths_expand_home_and_vars() {
+    fn paths_expand_home_and_vars_in_trusted_files() {
         let home = std::env::var("HOME").unwrap();
+        let origin = |trusted| Origin {
+            dir: "/x".into(),
+            source: "/x/.ot.toml".into(),
+            trusted,
+        };
+        let t = origin(true);
         assert_eq!(
-            resolve_path(Path::new("/x"), "~/a"),
+            resolve_path(&t, "~/a").unwrap(),
             PathBuf::from(&home).join("a")
         );
         assert_eq!(
-            resolve_path(Path::new("/x"), "$HOME/b"),
+            resolve_path(&t, "$HOME/b").unwrap(),
             PathBuf::from(format!("{home}/b"))
         );
         assert_eq!(
-            resolve_path(Path::new("/x"), "${OT_SURELY_UNSET}/c"),
+            resolve_path(&t, "${OT_SURELY_UNSET}/c").unwrap(),
             PathBuf::from("/x/${OT_SURELY_UNSET}/c")
         );
+        assert_eq!(resolve_path(&t, "rel").unwrap(), PathBuf::from("/x/rel"));
+        let u = origin(false);
         assert_eq!(
-            resolve_path(Path::new("/x"), "rel"),
-            PathBuf::from("/x/rel")
+            resolve_path(&u, "./d/e.db").unwrap(),
+            PathBuf::from("/x/./d/e.db")
         );
+        for bad in ["~/a", "$HOME/b", "${HOME}", "/etc/x", "../y", "a/../../z"] {
+            assert!(resolve_path(&u, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn prod_is_never_writable() {
+        let (_, conns) = load_layers(&[layer(
+            "/g/config.toml",
+            true,
+            "[connections.p]\nengine = \"sqlite\"\npath = \"p.db\"\nprod = true\nmax_tier = \"unsafe\"\n\
+             [connections.q]\nengine = \"sqlite\"\npath = \"q.db\"\nmax_tier = \"unsafe\"",
+        )]);
+        let p = conns["p"].as_ref().unwrap();
+        assert_eq!(p.tier(Tier::Dangerous), Tier::Safe);
+        assert_eq!(p.max_tier_ignored, Some(Tier::Unsafe));
+        let q = conns["q"].as_ref().unwrap();
+        assert_eq!(q.tier(Tier::Dangerous), Tier::Unsafe);
+    }
+
+    #[test]
+    fn untrusted_files_cannot_tunnel_sqlite_nor_reach_outside_files() {
+        let (_, conns) = load_layers(&[layer(
+            "/repo/.ot.toml",
+            false,
+            r#"[connections.t]
+            engine = "sqlite"
+            path = "t.db"
+            tunnel = { kind = "command", local_port = 0, command = ["false"] }
+            [connections.abs]
+            engine = "sqlite"
+            path = "/Users/me/Library/Cookies.db"
+            [connections.var]
+            engine = "sqlite"
+            path = "${HOME}/x.db"
+            [connections.env]
+            engine = "postgres"
+            dotenv = { file = "../.env" }
+            [connections.ok]
+            engine = "sqlite"
+            path = "data/t.db""#,
+        )]);
+        let err = |n: &str| conns[n].as_ref().unwrap_err().clone();
+        assert!(
+            err("t").contains("tunnels are only allowed"),
+            "{}",
+            err("t")
+        );
+        assert!(err("abs").contains("inside its own directory"));
+        assert!(err("var").contains("inside its own directory"));
+        assert!(
+            !err("var").contains(&std::env::var("HOME").unwrap()),
+            "not expanded"
+        );
+        assert!(err("env").contains("inside its own directory"));
+        assert!(conns["ok"].is_ok());
+        let (_, conns) = load_layers(&[layer(
+            "/g.toml",
+            true,
+            "[connections.t]\nengine = \"sqlite\"\npath = \"t.db\"\n\
+             tunnel = { kind = \"ssh\", host = \"h\", local_port = 1, target = \"x:1\" }",
+        )]);
+        assert!(
+            conns["t"]
+                .as_ref()
+                .unwrap_err()
+                .contains("cannot have a tunnel")
+        );
+    }
+
+    #[test]
+    fn secrets_resolve_on_use_and_failing_commands_stay_quiet() {
+        let d = tempfile::tempdir().unwrap();
+        let marker = d.path().join("ran");
+        let text = format!(
+            "[connections.bad]\nengine = \"postgres\"\n\
+             user = \"cmd:touch {}; echo FAKE_SECRET >&2; exit 1\"\n",
+            marker.display()
+        );
+        let (_, conns) = load_layers(&[layer("/g.toml", true, &text)]);
+        assert!(!marker.exists(), "nothing runs at load");
+        let bad = conns["bad"].as_ref().unwrap();
+        let err = bad.resolved().unwrap_err();
+        assert!(marker.exists());
+        assert!(
+            err.contains("secret command failed") && !err.contains("FAKE_SECRET"),
+            "{err}"
+        );
+
+        let (_, conns) = load_layers(&[layer(
+            "/g.toml",
+            true,
+            "[connections.ok]\nengine = \"postgres\"\nuser = \"cmd:echo u1\"\n\
+             password = \"cmd:echo s3cret\"",
+        )]);
+        let ok = conns["ok"].as_ref().unwrap();
+        assert!(ok.password().is_err(), "unresolved");
+        let (r, secrets) = ok.resolved().unwrap();
+        assert_eq!(r.user.as_deref(), Some("u1"));
+        assert_eq!(r.password().unwrap().as_deref(), Some("s3cret"));
+        assert_eq!(secrets, ["u1", "s3cret"]);
     }
 }
