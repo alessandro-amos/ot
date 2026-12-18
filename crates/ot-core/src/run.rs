@@ -4,10 +4,16 @@
 //! The child is killed when the timeout passes or either stream passes the cap: the first stream
 //! to overflow ends the call without waiting for the other one (a capped result would be silently
 //! incomplete, and a child that keeps writing to stderr must not hold the call open).
+//!
+//! The child runs in a process group of its own, and the whole group is killed on timeout,
+//! overflow or when the call is dropped, so workers it started (a test runner's `--parallel`)
+//! do not outlive it. After a normal exit the group is left alone.
 
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
@@ -79,9 +85,12 @@ pub async fn run(mut cmd: Command, limits: Limits) -> Result<Output, String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .kill_on_drop(true)
+        .process_group(0);
     let mut child = cmd.spawn().map_err(|e| spawn_error(&program, &e))?;
     drop(cmd);
+    // Declared after `child`, so it is dropped (and kills the group) first.
+    let mut group = Group::of(&child);
     let out = child.stdout.take().ok_or("stdout not captured")?;
     let err = child.stderr.take().ok_or("stderr not captured")?;
     let work = async {
@@ -96,10 +105,12 @@ pub async fn run(mut cmd: Command, limits: Limits) -> Result<Output, String> {
             stderr,
         })
     };
-    // On error or timeout `child` is dropped, which kills it.
-    tokio::time::timeout(limits.timeout, work)
+    // On error or timeout `group` and `child` are dropped, which kills them.
+    let out = tokio::time::timeout(limits.timeout, work)
         .await
-        .map_err(|_| timed_out(&program, limits.timeout))?
+        .map_err(|_| timed_out(&program, limits.timeout))?;
+    group.settle(out.is_ok());
+    out
 }
 
 /// [`run`] with stdout and stderr written to one pipe, so their lines keep the order in which
@@ -114,12 +125,14 @@ pub async fn run_merged(mut cmd: Command, limits: Limits) -> Result<Output, Stri
     cmd.stdin(Stdio::null())
         .stdout(writer)
         .stderr(writer2)
-        .kill_on_drop(true);
+        .kill_on_drop(true)
+        .process_group(0);
     let spawned = cmd.spawn();
     // The command holds the pipe's write ends; drop them so the read end sees EOF when the child
     // (and anything it spawned) exits.
     drop(cmd);
     let mut child = spawned.map_err(|e| spawn_error(&program, &e))?;
+    let mut group = Group::of(&child);
     let reader = tokio::net::unix::pipe::Receiver::from_owned_fd(reader.into())
         .map_err(|e| format!("pipe: {e}"))?;
     let work = async {
@@ -131,9 +144,41 @@ pub async fn run_merged(mut cmd: Command, limits: Limits) -> Result<Output, Stri
             stderr: String::new(),
         })
     };
-    tokio::time::timeout(limits.timeout, work)
+    let out = tokio::time::timeout(limits.timeout, work)
         .await
-        .map_err(|_| timed_out(&program, limits.timeout))?
+        .map_err(|_| timed_out(&program, limits.timeout))?;
+    group.settle(out.is_ok());
+    out
+}
+
+/// Kills the child's process group when dropped, unless the child was reaped normally.
+struct Group(Option<Pid>);
+
+impl Group {
+    fn of(child: &tokio::process::Child) -> Self {
+        Self(
+            child
+                .id()
+                .and_then(|id| i32::try_from(id).ok())
+                .map(Pid::from_raw),
+        )
+    }
+
+    /// After a clean exit the group is not touched (its id may be free to reuse once empty).
+    fn settle(&mut self, exited: bool) {
+        if exited {
+            self.0 = None;
+        }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(pgid) = self.0.take() {
+            // The leader is not reaped yet, so `pgid` still names its group.
+            let _ = killpg(pgid, Signal::SIGKILL);
+        }
+    }
 }
 
 /// The whole stream, or an error as soon as it passes `cap` bytes.
@@ -245,6 +290,38 @@ mod tests {
         assert_eq!(err, "sh: timed out after 0s");
         let err = block_on(run(Command::new("ot-no-such-program"), QUICK)).unwrap_err();
         assert_eq!(err, "ot-no-such-program not found in PATH");
+    }
+
+    fn alive(pid: i32) -> bool {
+        nix::sys::signal::kill(Pid::from_raw(pid), None).is_ok()
+    }
+
+    fn leaves_no_orphan(merged: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pid");
+        let script = format!("sleep 100 & echo $! > '{}'; sleep 100", file.display());
+        let quick = Limits {
+            timeout: Duration::from_millis(300),
+            cap: 1024,
+        };
+        let err = if merged {
+            block_on(run_merged(sh(&script), quick)).unwrap_err()
+        } else {
+            block_on(run(sh(&script), quick)).unwrap_err()
+        };
+        assert!(err.contains("timed out"), "{err}");
+        let pid: i32 = std::fs::read_to_string(&file).unwrap().trim().parse().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while alive(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(pid), "background sleep {pid} outlived the call");
+    }
+
+    #[test]
+    fn timeout_kills_the_whole_group() {
+        leaves_no_orphan(false);
+        leaves_no_orphan(true);
     }
 
     #[test]

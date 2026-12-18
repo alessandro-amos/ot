@@ -1503,6 +1503,7 @@ name = "ot-core"
 version = "0.1.0"
 dependencies = [
  "ignore",
+ "nix",
  "regex",
  "rmcp",
  "schemars",
