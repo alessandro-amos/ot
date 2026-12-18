@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::*;
 use crate::rpc::{frame, read_message};
-use crate::text::{col_to_utf16, hover_text, path_to_uri, utf16_to_col};
+use crate::text::{col_to_utf16, hover_text, path_to_uri, uri_to_path, utf16_to_col};
 
 fn options(text: &str) -> Options {
     text.parse().unwrap()
@@ -52,6 +52,21 @@ fn uris_round_trip_with_escapes() {
     assert_eq!(uri_to_path(&uri).unwrap(), path);
     assert_eq!(uri_to_path("file:///a/b%2"), Some("/a/b%2".into()));
     assert_eq!(uri_to_path("untitled:x"), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_server_paths_in_another_case_stay_relative() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("Src")).unwrap();
+    std::fs::write(tmp.path().join("Src").join("A.rs"), "").unwrap();
+    std::fs::write(tmp.path().join(".env"), "S=1").unwrap();
+    let root = Root::new(tmp.path()).unwrap();
+    let lower = ot_core::sys::slash(root.path()).to_lowercase();
+    let p = crate::text::server_path(&format!("file:///{lower}/src/a.rs")).unwrap();
+    assert_eq!(root.display(&p), "Src/A.rs");
+    let env = crate::text::server_path(&format!("file:///{lower}/.ENV")).unwrap();
+    assert!(!root.may_show(&env));
 }
 
 #[cfg(windows)]

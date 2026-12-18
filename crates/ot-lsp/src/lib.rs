@@ -46,7 +46,7 @@ use serde_json::{Value, json};
 
 use lang::{Language, Languages};
 use session::Session;
-use text::{DETAIL, Lines, SNIPPET, clip, kind_name, owner, uri_to_path};
+use text::{DETAIL, Lines, SNIPPET, clip, kind_name, owner, server_path};
 
 /// Builds the extension from `[ext.lsp]` options. Starts no process.
 ///
@@ -394,7 +394,7 @@ impl Lsp {
             }
             let withheld = targets
                 .iter()
-                .any(|(uri, _)| uri_to_path(uri.as_str()).is_some_and(|p| !self.root.may_show(&p)));
+                .any(|(uri, _)| server_path(uri.as_str()).is_some_and(|p| !self.root.may_show(&p)));
             if withheld {
                 return Err("contents withheld by the deny list".into());
             }
@@ -662,7 +662,7 @@ impl Lsp {
     /// A server-reported position with its source line; `None` when the read policy withholds
     /// the file ([`Root::may_show`]).
     fn loc(&self, lines: &mut Lines, uri: &str, pos: Position) -> Option<InFile<Loc>> {
-        let Some(path) = uri_to_path(uri) else {
+        let Some(path) = server_path(uri) else {
             return Some(InFile {
                 file: uri.to_owned(),
                 item: Loc {

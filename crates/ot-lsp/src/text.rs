@@ -63,6 +63,18 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(windows_path(path)))
 }
 
+/// A path a language server reported. On Windows it is canonicalized when it exists: servers
+/// may spell it in another case (`c:\users\…`), and the real spelling is what the root and the
+/// deny list are compared with, so it neither shows as absolute nor slips past the deny list.
+#[must_use]
+pub fn server_path(uri: &str) -> Option<PathBuf> {
+    let path = uri_to_path(uri)?;
+    if cfg!(windows) {
+        return Some(ot_core::sys::canonicalize(&path).unwrap_or(path));
+    }
+    Some(path)
+}
+
 /// `/c:/a/b` → `C:\a\b` on Windows (the drive upper-cased, as canonical paths have it).
 fn windows_path(path: String) -> String {
     if !cfg!(windows) {
