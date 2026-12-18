@@ -84,6 +84,21 @@ fn start_time(pid: u32) -> Option<String> {
     (out.status.success() && !s.is_empty()).then_some(s)
 }
 
+/// Kills `pid` and what it started: its process group on Unix (it leads one, see `ensure`),
+/// `taskkill /T` on Windows.
+fn stop_tree(pid: u32) {
+    #[cfg(unix)]
+    if let Some(kill) = system("kill") {
+        let _ = Command::new(kill)
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    terminate(pid);
+}
+
 fn terminate(pid: u32) {
     if let Some(kill) = system("kill") {
         let mut cmd = Command::new(kill);
@@ -296,6 +311,8 @@ pub fn ensure(c: &Conn) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(300));
     }
     if child.try_wait().ok().flatten().is_none() {
+        // The whole tree: `kubectl`/a `command` wrapper may have started the real forwarder.
+        stop_tree(child.id());
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -401,6 +418,50 @@ mod tests {
         assert_eq!(
             argv(k, k.tunnel.as_ref().unwrap()).unwrap().join(" "),
             "kubectl --context prod port-forward --address 127.0.0.1 svc/pg 15433:5432"
+        );
+    }
+
+    /// A tunnel that never comes up is killed with what it started.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_tunnel_leaves_no_child_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pid_file = tmp.path().join("pid");
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let name = format!("ot-test-tree-{}", std::process::id());
+        let script = format!("sleep 100 & echo $! > '{}'; sleep 100", pid_file.display());
+        let toml = format!(
+            "[connections.{name}]\nengine = \"postgres\"\ntunnel = {{ kind = \"command\", \
+             local_port = {port}, wait_sec = 1.0, command = [\"sh\", \"-c\", {script:?}] }}\n"
+        );
+        let opts: toml::Table = toml.parse().unwrap();
+        let layer = ot_core::config::Layer {
+            path: "/g/config.toml".into(),
+            trusted: true,
+            extensions: std::collections::BTreeMap::new(),
+        };
+        let (_, conns) = crate::conn::load(&[(&layer, &opts)]).unwrap();
+        let err = ensure(conns[&name].as_ref().unwrap()).unwrap_err();
+        assert!(err.contains("did not come up"), "{err}");
+        for ext in [".json", ".lock", ".log"] {
+            let _ = std::fs::remove_file(file(&name, ext));
+        }
+        let bg: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while start_time(bg).is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            start_time(bg).is_none(),
+            "background child {bg} outlived the tunnel"
         );
     }
 }
