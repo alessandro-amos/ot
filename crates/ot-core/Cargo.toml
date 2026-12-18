@@ -12,9 +12,11 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 ignore.workspace = true
+tokio = { workspace = true, features = ["process", "time", "io-util", "net"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["process", "time", "io-util", "net", "rt"] }
 
 [lints]
 workspace = true

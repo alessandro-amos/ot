@@ -7,15 +7,19 @@
 //! - [`compact_schema`]: strips schema noise so the TypeScript signatures Code Mode shows stay short.
 //! - [`Config`]: global `~/.config/ot/config.toml` merged with the project's `.ot.toml`.
 //! - [`Root`]: resolves tool paths against the server's working directory.
+//! - [`run`]: subprocesses with a timeout and a fail-fast output cap, for CLI-backed extensions.
 
+mod args;
 pub mod config;
 mod deny;
 mod ext;
 mod gateway;
 mod page;
 mod root;
+pub mod run;
 mod schema;
 
+pub use args::OneOrMany;
 pub use config::Config;
 
 /// Conventions shared by every tool, sent once as the MCP server instructions (clients show them
