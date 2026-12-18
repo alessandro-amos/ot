@@ -221,6 +221,12 @@ impl Index {
             if imports.is_empty() || imports.iter().any(String::is_empty) {
                 return Err(format!("[ext.vue] libraries[{i}]: `import` is empty"));
             }
+            if !inside_root(&lib.dir) {
+                return Err(format!(
+                    "[ext.vue] libraries[{i}]: `dir` `{}` must be a relative path inside the project",
+                    lib.dir
+                ));
+            }
             let name = lib.name.clone().unwrap_or_else(|| {
                 Path::new(&lib.dir)
                     .file_name()
@@ -232,6 +238,13 @@ impl Index {
                 imports,
                 named: lib.named,
             });
+        }
+        for (i, pattern) in settings.apps.iter().enumerate() {
+            if !inside_root(pattern) {
+                return Err(format!(
+                    "[ext.vue] apps[{i}]: `{pattern}` must be a relative path inside the project"
+                ));
+            }
         }
         let mut ignore = GlobSetBuilder::new();
         for g in &settings.ignore {
@@ -499,10 +512,11 @@ impl Index {
         for (file, app) in files.into_iter().zip(parsed) {
             let file = Arc::new(file);
             let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
-            let mut bound: HashMap<&str, usize> = HashMap::new();
+            let mut bound: HashMap<String, usize> = HashMap::new();
             for imp in &app.imports {
                 if let Some(c) = resolver.resolve(imp, &dir) {
-                    bound.insert(imp.local.as_str(), c);
+                    // Tags are kept in PascalCase: `<my-btn>` is `import myBtn`.
+                    bound.insert(template::pascal(&imp.local), c);
                 }
             }
             if bound.is_empty() {
@@ -563,6 +577,26 @@ impl Index {
         }
         out.into_iter().map(Option::unwrap_or_default).collect()
     }
+}
+
+/// Whether a configured path (or glob) stays inside the root: relative, and no `..` that climbs
+/// above it. Wildcard segments count as one level down.
+fn inside_root(path: &str) -> bool {
+    if path.starts_with(['/', '\\', '~']) || Path::new(path).is_absolute() || path.contains(':') {
+        return false;
+    }
+    let mut depth = 0usize;
+    for part in path.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return false,
+            },
+            _ => depth += 1,
+        }
+    }
+    true
 }
 
 fn glob(pattern: &str) -> Result<Glob, String> {
@@ -678,14 +712,14 @@ fn imports(script: &str) -> Vec<Import> {
         if !boundary {
             continue;
         }
-        let Some(from) = script[at..].find(" from ").map(|f| at + f) else {
+        let Some((from, after)) = find_from(&script[at..]).map(|(f, e)| (at + f, at + e)) else {
             continue;
         };
         let clause = &script[at..from];
         if clause.contains(';') || clause.contains("import") || clause.contains('(') {
             continue;
         }
-        let rest = script[from + 6..].trim_start();
+        let rest = script[after..].trim_start();
         let Some(q) = rest.chars().next().filter(|c| matches!(c, '\'' | '"')) else {
             continue;
         };
@@ -713,9 +747,10 @@ fn imports(script: &str) -> Vec<Import> {
             if spec.is_empty() || spec.starts_with("type ") {
                 continue;
             }
-            let (imported, local) = match spec.split_once(" as ") {
-                Some((i, l)) => (i.trim(), l.trim()),
-                None => (spec, spec),
+            let words: Vec<&str> = spec.split_whitespace().collect();
+            let (imported, local) = match words.as_slice() {
+                [i, "as", l] => (*i, *l),
+                _ => (spec, spec),
             };
             out.push(Import {
                 local: local.to_owned(),
@@ -725,6 +760,29 @@ fn imports(script: &str) -> Vec<Import> {
         }
     }
     out
+}
+
+/// The first `from` keyword of an import clause: preceded by whitespace or `}`, followed by
+/// whitespace or a quote (line breaks included). Returns its start and end.
+fn find_from(s: &str) -> Option<(usize, usize)> {
+    let mut at = 0;
+    while let Some(rel) = s[at..].find("from") {
+        let start = at + rel;
+        let end = start + 4;
+        at = end;
+        let before = s[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_whitespace() || c == '}');
+        let after = s[end..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_whitespace() || matches!(c, '\'' | '"'));
+        if before && after {
+            return Some((start, end));
+        }
+    }
+    None
 }
 
 /// Maps an import of an app file to the library component it binds.

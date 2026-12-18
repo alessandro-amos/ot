@@ -505,6 +505,61 @@ fn options_are_validated() {
 }
 
 #[test]
+fn library_and_app_paths_must_stay_inside_the_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("ui")).unwrap();
+    for config in [
+        "libraries = [{ dir = \"/\", import = \"x\" }]",
+        "libraries = [{ dir = \"../../..\", import = \"x\" }]",
+        "libraries = [{ dir = \"ui/../../etc\", import = \"x\" }]",
+        "libraries = [{ dir = \"ui\", import = \"x\" }]\napps = [\"../*\"]",
+        "libraries = [{ dir = \"ui\", import = \"x\" }]\napps = [\"/tmp/*/src\"]",
+        "libraries = [{ dir = \"ui\", import = \"x\" }]\napps = [\"apps/*/../../..\"]",
+    ] {
+        let options: Options = toml::from_str(config).unwrap();
+        let err = Vue::new(Root::new(tmp.path()).unwrap(), &options)
+            .err()
+            .unwrap_or_else(|| panic!("accepted: {config}"));
+        assert!(err.contains("inside the project"), "{err}");
+    }
+    // Climbing back down stays inside.
+    vue(
+        tmp.path(),
+        "libraries = [{ dir = \"./ui/../ui\", import = \"x\" }]\napps = [\"apps/*/../src\"]",
+    );
+}
+
+#[test]
+fn imports_split_over_lines_and_kebab_tags_are_uses() {
+    let tmp = tempfile::tempdir().unwrap();
+    write(
+        tmp.path(),
+        &[
+            ("ui/MyBtn.vue", "<template><button/></template>\n"),
+            (
+                "app/A.vue",
+                "<template><my-btn /></template>\n<script setup>\nimport myBtn\nfrom\n'@x/ui/MyBtn.vue'\n</script>\n",
+            ),
+            (
+                "app/B.vue",
+                "<template><MyBtn /></template>\n<script setup>\nimport {\n  MyBtn\n}\nfrom '@x/ui'\n</script>\n",
+            ),
+            (
+                "app/C.vue",
+                "<template><b-tn /></template>\n<script setup>\nimport {\n  MyBtn\n  as bTn,\n}from\"@x/ui\"\n</script>\n",
+            ),
+        ],
+    );
+    let vue = vue(
+        tmp.path(),
+        "libraries = [{ dir = \"ui\", import = \"@x/ui\" }]\napps = [\"app\"]",
+    );
+    let page = list(&vue, None);
+    assert_eq!(page.items[0].name, "MyBtn");
+    assert_eq!(page.items[0].uses, 3, "{:?}", page.errors);
+}
+
+#[test]
 fn blocks_nest_templates_and_blanking_keeps_lines() {
     let src = "<!-- top -->\n<template>\n  <template #a><b/></template>\n</template>\n<script setup lang=\"ts\">\nx\n</script>\n<style scoped>\n.a{}\n</style>\n";
     let blocks = sfc::blocks(src);
