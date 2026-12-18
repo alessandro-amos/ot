@@ -15,6 +15,7 @@
 //! timeout_sec = 1800  # default 600
 //! env = { DJANGO_SETTINGS_MODULE = "config.settings_test" }  # committed config: no secrets
 //! changed = ["python3", "scripts/changed_tests.py"]  # prints affected labels; run in the root
+//! default_labels = ["apps"]     # whole-suite run only; labels from the call replace them
 //! description = "backend unit tests"
 //! ```
 //!
@@ -309,7 +310,7 @@ impl Tests {
             exact = true;
             suite.runner.rerun_labels(&last.failures)
         } else {
-            Vec::new()
+            suite.default_labels.clone()
         };
         if let Some(bad) = labels
             .iter()

@@ -36,6 +36,8 @@ pub struct Suite {
     pub env: BTreeMap<String, String>,
     /// Prints the labels affected by the current change.
     pub changed: Option<Vec<String>>,
+    /// Labels a whole-suite run passes (`apps`); replaced by any labels the call selects.
+    pub default_labels: Vec<String>,
     pub description: Option<String>,
 }
 
@@ -189,6 +191,7 @@ fn suite(root: &Root, name: &str, spec: &toml::Table) -> Result<Suite, String> {
         timeout: DEFAULT_TIMEOUT,
         env: BTreeMap::new(),
         changed: None,
+        default_labels: Vec::new(),
         description: None,
     };
     let mut runner = None;
@@ -198,6 +201,7 @@ fn suite(root: &Root, name: &str, spec: &toml::Table) -> Result<Suite, String> {
             "dir" => suite.dir = inside(root, text(value, key)?)?,
             "command" => suite.command = strings(value, key)?,
             "changed" => suite.changed = Some(strings(value, key)?),
+            "default_labels" => suite.default_labels = strings(value, key)?,
             "description" => suite.description = Some(text(value, key)?.to_owned()),
             "timeout_sec" => {
                 suite.timeout = value

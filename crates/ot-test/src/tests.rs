@@ -518,6 +518,35 @@ fn runs_parses_saves_and_reruns() {
 }
 
 #[test]
+fn default_labels_only_for_a_whole_suite_run() {
+    let p = project();
+    let options = FAKE_DJANGO.replace(
+        "env = { EXTRA = \"1\" }",
+        "env = { EXTRA = \"1\" }\ndefault_labels = [\"apps\"]",
+    );
+    let t = tests(&p, &options).unwrap();
+    let run = |args: RunArgs| block_on(t.run_suite(args));
+    let api = || Some("api".to_owned());
+
+    let r = run(RunArgs {
+        suite: api(),
+        ..RunArgs::default()
+    })
+    .unwrap();
+    assert_eq!(r.labels, ["apps"]);
+    assert!(log(&p, "api").starts_with("args:apps\n"));
+
+    let r = run(RunArgs {
+        suite: api(),
+        labels: Some(OneOrMany::One("apps.x.tests".into())),
+        ..RunArgs::default()
+    })
+    .unwrap();
+    assert_eq!(r.labels, ["apps.x.tests"]);
+    assert!(log(&p, "api").starts_with("args:apps.x.tests\n"));
+}
+
+#[test]
 fn bad_run_args_are_refused() {
     let p = project();
     let t = tests(&p, FAKE_DJANGO).unwrap();
