@@ -287,7 +287,7 @@ mod tests {
     #[test]
     fn trust_list_marks_project_layers() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = crate::sys::canonicalize(tmp.path()).unwrap();
         write(&root, "a/.ot.toml", "[ext.x]\ncommand = [\"evil\"]\n");
         write(&root, "b/.ot.toml", "[ext.x]\ncommand = [\"mine\"]\n");
         let global = write(
@@ -321,7 +321,7 @@ mod tests {
     #[test]
     fn global_and_project_merge() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = crate::sys::canonicalize(tmp.path()).unwrap();
         let global = write(
             &root,
             "home/config.toml",
@@ -347,7 +347,7 @@ mod tests {
     #[test]
     fn layers_keep_each_file_and_its_trust() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = crate::sys::canonicalize(tmp.path()).unwrap();
         let global = write(&root, "g.toml", "[ext.db]\nurl = \"a\"\n[ext.search]\n");
         write(&root, ".ot.toml", "[ext.db]\nurl = \"b\"\n");
         let cfg = Config::load_from(Some(global.clone()), &root)
@@ -420,7 +420,7 @@ mod tests {
     #[test]
     fn project_deny_replaces_global() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = crate::sys::canonicalize(tmp.path()).unwrap();
         let global = write(&root, "g.toml", "deny = [\".env\"]\n");
         let cfg = Config::load_from(Some(global.clone()), &root)
             .unwrap()

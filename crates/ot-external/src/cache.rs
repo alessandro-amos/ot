@@ -28,10 +28,11 @@ pub fn key(spec: &Spec) -> u64 {
 
 /// `$XDG_CACHE_HOME/ot/<name>-<key>.json`, else `~/.cache/ot/…`.
 pub fn file(name: &str, key: u64) -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-    Some(base.join("ot").join(format!("{name}-{key:016x}.json")))
+    Some(
+        ot_core::sys::cache_dir()?
+            .join("ot")
+            .join(format!("{name}-{key:016x}.json")),
+    )
 }
 
 pub fn read(file: &Path) -> Option<Vec<Tool>> {

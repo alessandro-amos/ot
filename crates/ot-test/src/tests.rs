@@ -376,7 +376,7 @@ fn vitest_text_after_the_report_and_symlinked_dir() {
     assert_eq!(p.failures[0].id, "src/a.test.js > math > fails");
 
     let tmp = tempfile::tempdir().unwrap();
-    let real = tmp.path().canonicalize().unwrap().join("real");
+    let real = ot_core::sys::canonicalize(tmp.path()).unwrap().join("real");
     std::fs::create_dir_all(&real).unwrap();
     let link = tmp.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
@@ -434,7 +434,7 @@ struct Project {
 
 fn project() -> Project {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap().join("proj");
+    let root = ot_core::sys::canonicalize(tmp.path()).unwrap().join("proj");
     std::fs::create_dir_all(root.join("app")).unwrap();
     std::fs::write(root.join("app/tests.py"), "").unwrap();
     let cache = tmp.path().join("cache");
@@ -450,6 +450,7 @@ fn tests(p: &Project, options: &str) -> Result<Tests, String> {
     Ok(Tests::new(Root::new(&p.root).unwrap(), &options)?.with_cache(p.cache.clone()))
 }
 
+#[cfg(unix)] // runs `sh` fixtures and Unix paths
 #[test]
 fn config_is_checked() {
     let p = project();
@@ -485,6 +486,7 @@ fn config_is_checked() {
     );
 }
 
+#[cfg(unix)]
 /// A stand-in for `manage.py test`: prints its arguments, then a failure in `app/tests.py`.
 const FAKE_DJANGO: &str = r#"
 [suites.api]
@@ -523,10 +525,12 @@ runner = "pytest"
 command = ["ot-no-such-test-runner"]
 "#;
 
+#[cfg(unix)]
 fn log(p: &Project, suite: &str) -> String {
     std::fs::read_to_string(p.cache.join(suite).join("last.log")).unwrap()
 }
 
+#[cfg(unix)] // runs `sh` fixtures and Unix paths
 #[test]
 fn runs_parses_saves_and_reruns() {
     let p = project();
@@ -616,6 +620,7 @@ fn runs_parses_saves_and_reruns() {
     assert!(log(&p, "api").starts_with("args:app.tests other\n"));
 }
 
+#[cfg(unix)] // runs `sh` fixtures and Unix paths
 #[test]
 fn default_labels_only_for_a_whole_suite_run() {
     let p = project();
@@ -645,6 +650,7 @@ fn default_labels_only_for_a_whole_suite_run() {
     assert!(log(&p, "api").starts_with("args:apps.x.tests\n"));
 }
 
+#[cfg(unix)] // runs `sh` fixtures and Unix paths
 #[test]
 fn bad_run_args_are_refused() {
     let p = project();
@@ -674,6 +680,7 @@ fn bad_run_args_are_refused() {
     }
 }
 
+#[cfg(unix)] // runs `sh` fixtures and Unix paths
 #[test]
 fn changed_exit_3_is_not_silent() {
     let p = project();
@@ -716,6 +723,7 @@ fn changed_exit_3_is_not_silent() {
     assert_eq!((r.status, r.warning), (Status::NoTests, None));
 }
 
+#[cfg(unix)] // runs `sh` fixtures and Unix paths
 #[test]
 fn cache_errors_hide_the_cache_path() {
     let p = project();
@@ -731,6 +739,7 @@ fn cache_errors_hide_the_cache_path() {
     assert!(!err.contains(&p.cache.display().to_string()), "{err}");
 }
 
+#[cfg(unix)] // runs `sh` fixtures and Unix paths
 #[test]
 fn timeouts_errors_and_missing_programs() {
     let p = project();
@@ -805,6 +814,7 @@ fn real_cargo_project() {
 }
 
 impl LastArgs {
+    #[cfg(unix)]
     fn with_suite(mut self, s: &str) -> Self {
         self.suite = Some(s.into());
         self

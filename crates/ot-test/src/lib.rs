@@ -589,14 +589,22 @@ impl Tests {
 
     /// `text` with the root's absolute path left out, so paths read root-relative.
     fn relative(&self, text: &str) -> String {
-        text.replace(&format!("{}/", self.root.path().display()), "")
+        let root = self.root.path().display().to_string();
+        let out = text.replace(&format!("{root}/"), "");
+        if cfg!(windows) {
+            // `C:\repo\x.py` and `C:/repo/x.py` both appear in tool output.
+            out.replace(&format!("{root}\\"), "")
+                .replace(&format!("{}/", root.replace('\\', "/")), "")
+        } else {
+            out
+        }
     }
 
     /// `path` (absolute, or relative to the suite's dir) when it is a file of the project, not
     /// installed code.
     fn project_file(&self, dir: &Path, path: &str) -> Option<PathBuf> {
         let p = suite::lexical(&dir.join(path));
-        let p = p.canonicalize().unwrap_or(p);
+        let p = ot_core::sys::canonicalize(&p).unwrap_or(p);
         let rel = p.strip_prefix(self.root.path()).ok()?;
         let vendored = rel
             .components()

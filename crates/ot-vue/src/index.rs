@@ -820,7 +820,7 @@ impl<'a> Resolver<'a> {
     fn resolve(&self, imp: &Import, dir: &Path) -> Option<usize> {
         if imp.source.starts_with('.') {
             let target = dir.join(&imp.source);
-            let target = target.canonicalize().ok()?;
+            let target = ot_core::sys::canonicalize(&target).ok()?;
             return self.by_file.get(target.as_path()).copied();
         }
         for (l, lib) in self.libraries.iter().enumerate() {

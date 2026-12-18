@@ -547,7 +547,7 @@ async fn nothing_writable_opens_on_prod_and_pragmas_that_set_are_ddl() {
 #[test]
 fn untrusted_project_files_only_lower_the_tier() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = ot_core::sys::canonicalize(tmp.path()).unwrap();
     let global = root.join("config.toml");
     std::fs::write(&global, "[ext.db]\ntier = \"safe\"\nmax_rows = 5\n").unwrap();
     let proj = root.join("proj");

@@ -127,7 +127,7 @@ fn model_names_match_like_the_python_server() {
 
 fn project_tree() -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = ot_core::sys::canonicalize(tmp.path()).unwrap();
     write(&root, "api/manage.py", MANAGE);
     write(&root, "web/api/manage.py", "");
     write(&root, ".hidden/x/manage.py", "");
@@ -152,10 +152,11 @@ fn discovery_names_and_depth() {
     assert!(!found.contains_key("web-api"));
 }
 
+#[cfg(unix)] // runs `sh` fixtures and Unix paths
 #[test]
 fn interpreter_choice() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = ot_core::sys::canonicalize(tmp.path()).unwrap();
     let mut p = Project::new("p".into(), dir.clone());
     assert_eq!(p.interpreter(Some("3.13")), ["python3"]);
     write(&dir, "pyproject.toml", "");
@@ -185,7 +186,7 @@ fn interpreter_choice() {
 #[test]
 fn fingerprint_follows_py_and_env_files() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path().canonicalize().unwrap();
+    let dir = ot_core::sys::canonicalize(tmp.path()).unwrap();
     write(&dir, "app/models.py", "");
     write(&dir, "node_modules/x.py", "");
     write(&dir, ".git/hooks/x.py", "");
@@ -266,11 +267,12 @@ fn options() {
     }
 }
 
+#[cfg(unix)]
 /// A Django tree whose "interpreter" is a shell script printing a canned document, so loading,
 /// caching and the tools run end to end without Django.
 fn fake_project(doc: &str) -> (tempfile::TempDir, Django) {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = ot_core::sys::canonicalize(tmp.path()).unwrap();
     write(&root, "shop/manage.py", MANAGE);
     write(&root, "shop/app/models.py", "");
     write(&root, "shop/doc.json", doc);
@@ -291,6 +293,7 @@ fn fake_project(doc: &str) -> (tempfile::TempDir, Django) {
     (tmp, django)
 }
 
+#[cfg(unix)]
 fn target(project: &str) -> Target {
     Target {
         project: Some(OneOrMany::One(project.into())),
@@ -298,6 +301,7 @@ fn target(project: &str) -> Target {
     }
 }
 
+#[cfg(unix)] // runs `sh` fixtures and Unix paths
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn tools_end_to_end_with_cache() {
@@ -415,6 +419,7 @@ async fn tools_end_to_end_with_cache() {
     assert!(projects.items[1].loaded);
 }
 
+#[cfg(unix)] // runs `sh` fixtures and Unix paths
 #[tokio::test]
 async fn project_selection_errors() {
     let (_tmp, django) = fake_project("{}");
@@ -491,6 +496,7 @@ fn python_option_inside_root_or_bare_name() {
     );
 }
 
+#[cfg(unix)] // runs `sh` fixtures and Unix paths
 #[tokio::test]
 async fn root_argument_must_stay_inside() {
     let (_tmp, django) = fake_project("{}");

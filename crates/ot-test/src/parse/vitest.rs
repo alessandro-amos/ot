@@ -27,7 +27,7 @@ pub fn parse(text: &str, dir: &Path) -> Option<Parsed> {
             .ok()
     })?;
     // vitest names files by their real path; `dir` may go through a symlink.
-    let real_dir = dir.canonicalize().ok();
+    let real_dir = ot_core::sys::canonicalize(dir).ok();
     let files = report.get("testResults")?.as_array()?;
     let mut counts = Counts::default();
     let mut failures = Vec::new();
@@ -38,7 +38,7 @@ pub fn parse(text: &str, dir: &Path) -> Option<Parsed> {
             .strip_prefix(dir)
             .ok()
             .or_else(|| path.strip_prefix(real_dir.as_deref()?).ok())
-            .map_or_else(|| name.to_owned(), |p| p.to_string_lossy().into_owned());
+            .map_or_else(|| name.to_owned(), ot_core::sys::slash);
         let tests = file
             .get("assertionResults")
             .and_then(Value::as_array)

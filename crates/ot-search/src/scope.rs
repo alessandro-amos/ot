@@ -110,9 +110,7 @@ impl Scope {
                     return false;
                 }
                 let leaves = e.path_is_symlink()
-                    && !e
-                        .path()
-                        .canonicalize()
+                    && !ot_core::sys::canonicalize(e.path())
                         .is_ok_and(|p| p.starts_with(&root_path));
                 if leaves {
                     escaped_in
@@ -195,9 +193,8 @@ impl Scope {
     fn base(&self, root: &Root) -> Result<PathBuf, String> {
         let joined = root.resolve(self.path.as_deref());
         let shown = self.path.as_deref().unwrap_or(".");
-        let base = joined
-            .canonicalize()
-            .map_err(|_| format!("no such path: {shown}"))?;
+        let base =
+            ot_core::sys::canonicalize(&joined).map_err(|_| format!("no such path: {shown}"))?;
         let rel = base
             .strip_prefix(root.path())
             .map_err(|_| format!("path outside the project: {shown}"))?;
@@ -223,8 +220,7 @@ impl Scope {
 }
 
 fn inside(root: &Root, path: &Path) -> bool {
-    path.canonicalize()
-        .is_ok_and(|p| p.starts_with(root.path()))
+    ot_core::sys::canonicalize(path).is_ok_and(|p| p.starts_with(root.path()))
 }
 
 fn dir_selected(overrides: &Override, dir: &Path) -> bool {

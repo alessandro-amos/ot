@@ -110,7 +110,7 @@ mod tests {
     #[test]
     fn may_show_allows_outside_files_unless_their_name_is_denied() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
+        let base = crate::sys::canonicalize(tmp.path()).unwrap();
         for f in [
             "p/a.rs",
             "p/.env",

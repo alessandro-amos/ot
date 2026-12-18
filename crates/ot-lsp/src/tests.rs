@@ -658,7 +658,9 @@ fn lines_never_read_withheld_files() {
         Some("constexpr int SAFE = 1;")
     );
     // Outside the root (std, dependencies) a real, non-denied file may be shown.
-    let outer = tmp.path().canonicalize().unwrap().join("outer.h");
+    let outer = ot_core::sys::canonicalize(tmp.path())
+        .unwrap()
+        .join("outer.h");
     assert_eq!(lines.get(&outer, 1), Some("constexpr int OUTER = 514;"));
 }
 

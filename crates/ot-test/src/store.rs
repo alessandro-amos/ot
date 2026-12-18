@@ -59,10 +59,7 @@ pub struct Saved {
 /// Where runs of the project at `root` are kept.
 #[must_use]
 pub fn project_dir(root: &Path) -> PathBuf {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir);
+    let base = ot_core::sys::cache_dir().unwrap_or_else(std::env::temp_dir);
     let hash = root
         .as_os_str()
         .as_encoded_bytes()

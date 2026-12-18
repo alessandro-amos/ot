@@ -256,7 +256,7 @@ fn suite(root: &Root, name: &str, spec: &toml::Table) -> Result<Suite, String> {
 /// `root/rel`, refused unless it stays inside the root lexically and once symlinks are followed.
 fn inside(root: &Root, rel: &str) -> Result<PathBuf, String> {
     let joined = lexical(&root.path().join(rel));
-    let resolved = joined.canonicalize().unwrap_or_else(|_| joined.clone());
+    let resolved = ot_core::sys::canonicalize(&joined).unwrap_or_else(|_| joined.clone());
     if joined.starts_with(root.path()) && resolved.starts_with(root.path()) {
         Ok(joined)
     } else {

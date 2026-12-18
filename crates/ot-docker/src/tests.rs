@@ -363,7 +363,7 @@ fn inspect_and_compose_mask_urls_outside_env_too() {
 
 fn tree(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
-    let base = tmp.path().canonicalize().unwrap();
+    let base = ot_core::sys::canonicalize(tmp.path()).unwrap();
     for (rel, text) in files {
         let p = base.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
