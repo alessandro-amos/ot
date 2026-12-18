@@ -243,8 +243,11 @@ impl Inspected {
                 .get("HostConfig")
                 .and_then(|h| h.get("RestartPolicy"))
                 .and_then(|p| text(p, "Name")),
-            health: state.get("Health").filter(|h| h.is_object()).map(health),
-            command: (!command.is_empty()).then_some(command),
+            health: state
+                .get("Health")
+                .filter(|h| h.is_object())
+                .map(|h| health(h, masker)),
+            command: (!command.is_empty()).then(|| masker.urls(&command)),
             ports: (!ports.is_empty()).then_some(ports),
             mounts: non_empty(mounts),
             networks: non_empty(keys(net.get("Networks"))),
@@ -257,7 +260,7 @@ impl Inspected {
     }
 }
 
-fn health(h: &Value) -> Health {
+fn health(h: &Value, masker: &Masker) -> Health {
     let last = h
         .get("Log")
         .and_then(Value::as_array)
@@ -274,7 +277,7 @@ fn health(h: &Value) -> Health {
     Health {
         status: text(h, "Status").unwrap_or_default(),
         failing_streak: h.get("FailingStreak").and_then(Value::as_u64).unwrap_or(0),
-        last_output: (!tail.is_empty()).then_some(tail),
+        last_output: (!tail.is_empty()).then(|| masker.urls(&tail)),
     }
 }
 
@@ -328,6 +331,9 @@ pub struct Compose {
     // Requested services the file does not define
     #[serde(skip_serializing_if = "Option::is_none")]
     pub missing: Option<Vec<String>>,
+    /// Files compose was not allowed to read (outside the project or withheld), and why
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub errors: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -382,6 +388,7 @@ impl Compose {
             volumes: non_empty(keys(cfg.get("volumes"))),
             networks: non_empty(keys(cfg.get("networks"))),
             missing: non_empty(missing),
+            errors: None,
         }
     }
 }
@@ -431,9 +438,14 @@ fn service(name: &str, s: &Value, masker: &Masker, mode: EnvMode) -> Service {
         ports: list("ports", "published", "target"),
         depends_on: non_empty(keys(s.get("depends_on"))),
         volumes: list("volumes", "source", "target"),
-        healthcheck: (!healthcheck.is_empty()).then_some(healthcheck),
+        healthcheck: (!healthcheck.is_empty()).then(|| masker.urls(&healthcheck)),
         profiles: non_empty(strings(s.get("profiles"))),
-        command: non_empty(strings(s.get("command"))),
+        command: non_empty(
+            strings(s.get("command"))
+                .iter()
+                .map(|c| masker.urls(c))
+                .collect(),
+        ),
         env: masker.env(env.iter().map(|(k, v)| (k.as_str(), v.as_str())), mode),
     }
 }

@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 
 const SECRET_KEY: &str =
     "PASS|SECRET|TOKEN|KEY|CREDENTIAL|PRIVATE|SALT|SIGNING|AUTH|COOKIE|SESSION";
-/// `scheme://user:` then the password up to `@`.
-const URL_PASSWORD: &str = r"([a-z][a-z0-9+.-]*://[^:/@\s]+:)[^@\s]+@";
+/// URL userinfo: `scheme://` then `user:password@` (user may be empty: `redis://:pw@host`) or
+/// a lone `token@`. The password runs to the last `@` before whitespace or a quote, so a password
+/// holding `/` or `#` is still covered (over-masking `host:port/path?a@b` is the accepted cost).
+const URL_USERINFO: &str = r#"([a-z][a-z0-9+.-]*://)(?:([^:/?#@\s"']*):[^\s"']*|[^:/?#@\s"']+)@"#;
 pub const MASK: &str = "***";
 
 /// How environment variables are shown: `masked` replaces secret-looking values with `***`.
@@ -34,7 +36,7 @@ pub enum Env {
 #[derive(Debug, Clone)]
 pub struct Masker {
     keys: Vec<Regex>,
-    url_password: Regex,
+    userinfo: Regex,
 }
 
 impl Masker {
@@ -52,11 +54,11 @@ impl Masker {
                     .map_err(|e| format!("secret pattern `{p}`: {e}"))
             })
             .collect::<Result<_, _>>()?;
-        let url_password = RegexBuilder::new(URL_PASSWORD)
+        let userinfo = RegexBuilder::new(URL_USERINFO)
             .case_insensitive(true)
             .build()
             .map_err(|e| e.to_string())?;
-        Ok(Self { keys, url_password })
+        Ok(Self { keys, userinfo })
     }
 
     #[must_use]
@@ -69,8 +71,17 @@ impl Masker {
         if !value.is_empty() && self.is_secret(key) {
             return MASK.to_owned();
         }
-        self.url_password
-            .replace_all(value, |c: &regex::Captures<'_>| format!("{}{MASK}@", &c[1]))
+        self.urls(value)
+    }
+
+    /// Replaces URL credentials in free text: `user:pw@` → `user:***@`, `token@` → `***@`.
+    #[must_use]
+    pub fn urls(&self, text: &str) -> String {
+        self.userinfo
+            .replace_all(text, |c: &regex::Captures<'_>| match c.get(2) {
+                Some(user) => format!("{}{}:{MASK}@", &c[1], user.as_str()),
+                None => format!("{}{MASK}@", &c[1]),
+            })
             .into_owned()
     }
 

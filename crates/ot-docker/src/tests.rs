@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use super::*;
 
 fn fixture(name: &str) -> String {
@@ -299,55 +301,168 @@ fn names_are_required() {
     assert!(names(OneOrMany::One(String::new())).is_err());
 }
 
-#[tokio::test]
-async fn merged_run_keeps_stream_order() {
-    let mut cmd = Command::new("sh");
-    cmd.args(["-c", "echo 1; echo 2 >&2; echo 3; echo 4 >&2"]);
-    let out = run::run_merged(cmd, QUICK).await.unwrap();
-    assert_eq!(out.stdout, "1\n2\n3\n4\n");
+#[test]
+fn url_credentials_any_shape() {
+    let m = masker();
+    let cases = [
+        (
+            "redis://:FAKE@localhost:6379/0",
+            "redis://:***@localhost:6379/0",
+        ),
+        ("postgres://u:p/w#x@db/app", "postgres://u:***@db/app"),
+        ("amqp://u:p@ss@mq", "amqp://u:***@mq"),
+        ("https://ghp_token@github.com/x", "https://***@github.com/x"),
+        (
+            "see redis://:a@h and mysql://r:b@h2",
+            "see redis://:***@h and mysql://r:***@h2",
+        ),
+        ("http://host:8080/path", "http://host:8080/path"),
+        ("mailto:a@b", "mailto:a@b"),
+    ];
+    for (input, want) in cases {
+        assert_eq!(m.value("CACHE_URL", input), want, "{input}");
+    }
 }
 
-#[tokio::test]
-async fn run_fails_fast_on_cap_and_timeout() {
-    let mut cmd = Command::new("sh");
-    cmd.args(["-c", "yes"]);
-    let cap = Limits {
-        timeout: Duration::from_secs(10),
-        cap: 1024,
-    };
-    assert!(
-        run::run(cmd, cap)
-            .await
-            .unwrap_err()
-            .contains("output passed")
-    );
-    let mut cmd = Command::new("sleep");
-    cmd.arg("5");
-    let quick = Limits {
-        timeout: Duration::from_millis(100),
-        cap: 1024,
-    };
-    assert!(
-        run::run(cmd, quick)
-            .await
-            .unwrap_err()
-            .contains("timed out")
-    );
-    let cmd = Command::new("ot-no-such-program");
-    assert!(
-        run::run(cmd, QUICK)
-            .await
-            .unwrap_err()
-            .contains("not found")
-    );
+#[test]
+fn inspect_and_compose_mask_urls_outside_env_too() {
+    let c = serde_json::json!({
+        "Name": "/x", "State": {"Status": "running"},
+        "Config": {"Image": "i", "Cmd": ["--db", "redis://:FAKE@h"],
+                   "Env": ["CACHE_URL=redis://:FAKE@localhost", "PASSWORD=FAKE"]}
+    });
+    let x = Inspected::from_inspect(&c, &masker(), EnvMode::Masked);
+    let json = serde_json::to_string(&x).unwrap();
+    assert!(!json.contains("FAKE"), "{json}");
+    let cfg = serde_json::json!({"services": {"x": {
+        "environment": {"CACHE_URL": "redis://:FAKE@localhost"},
+        "command": ["--db", "redis://:FAKE@h"],
+        "healthcheck": {"test": ["CMD", "check", "redis://:FAKE@h"]}
+    }}});
+    let c = Compose::from_config(&cfg, &[], &masker(), EnvMode::Masked);
+    let json = serde_json::to_string(&c).unwrap();
+    assert!(!json.contains("FAKE"), "{json}");
 }
 
-#[tokio::test]
-async fn non_zero_exit_is_an_error() {
-    let mut cmd = Command::new("sh");
-    cmd.args(["-c", "echo nope >&2; exit 3"]);
+fn tree(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    for (rel, text) in files {
+        let p = base.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    (tmp, base)
+}
+
+#[test]
+fn compose_never_searches_above_the_given_dir() {
+    let (_tmp, base) = tree(&[
+        ("compose.yaml", "services:\n  outside:\n    image: x\n"),
+        ("nested/app.py", ""),
+    ]);
+    let root = Root::new(base.join("nested")).unwrap();
+    let err = files::plan(&root, root.path()).unwrap_err();
+    assert!(err.starts_with("no compose file in . (compose.yaml"), "{err}");
+    let err = files::plan(&root, &root.resolve(Some("../compose.yaml"))).unwrap_err();
+    assert!(err.contains("outside the project"), "{err}");
+}
+
+#[test]
+fn compose_files_are_explicit() {
+    let (_tmp, base) = tree(&[
+        ("docker-compose.yml", "services:\n  a:\n    image: x\n"),
+        (
+            "docker-compose.override.yaml",
+            "services:\n  a:\n    image: y\n",
+        ),
+    ]);
+    let root = Root::new(&base).unwrap();
+    let plan = files::plan(&root, root.path()).unwrap();
     assert_eq!(
-        checked(run::run(cmd, QUICK).await.unwrap()).unwrap_err(),
-        "nope"
+        plan.files,
+        [
+            base.join("docker-compose.yml"),
+            base.join("docker-compose.override.yaml")
+        ]
     );
+    let args: Vec<String> = plan
+        .args()
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        args[..3],
+        ["compose", "--project-directory", &*base.to_string_lossy()]
+    );
+    assert!(!args.contains(&"--no-env-resolution".to_owned()));
+    assert_eq!(plan.errors, Vec::<String>::new());
+}
+
+#[test]
+fn compose_refuses_includes_and_extends_outside_or_withheld() {
+    let (_tmp, base) = tree(&[
+        ("other/c.yaml", "services:\n  o:\n    image: x\n"),
+        (
+            "p/compose.yaml",
+            "include:\n  - ../other/c.yaml\nservices: {}\n",
+        ),
+        (
+            "q/compose.yaml",
+            "services:\n  a:\n    extends:\n      file: ../other/c.yaml\n      service: o\n",
+        ),
+        (
+            "r/compose.yaml",
+            "include:\n  - path: [inner.yaml]\n    env_file: .env\n",
+        ),
+        ("r/inner.yaml", "services: {}\n"),
+        ("r/.env", "S=1\n"),
+        ("s/compose.yaml", "include: [inner.yaml]\n"),
+        (
+            "s/inner.yaml",
+            "services:\n  a:\n    extends: {file: ../../x.yaml, service: b}\n",
+        ),
+    ]);
+    for dir in ["p", "q"] {
+        let root = Root::new(base.join(dir)).unwrap();
+        let err = files::plan(&root, root.path()).unwrap_err();
+        assert!(err.contains("outside the project"), "{dir}: {err}");
+    }
+    let root = Root::new(base.join("r")).unwrap();
+    let err = files::plan(&root, root.path()).unwrap_err();
+    assert!(err.contains("withheld"), "{err}");
+    let root = Root::new(base.join("s")).unwrap();
+    let err = files::plan(&root, root.path()).unwrap_err();
+    assert!(err.starts_with("extends refused"), "{err}");
+}
+
+#[test]
+fn compose_withheld_env_files_are_left_out() {
+    let (_tmp, base) = tree(&[
+        (
+            "compose.yaml",
+            "services:\n  a:\n    image: x\n    env_file: [.env, ok.env, {path: missing.env, required: false}]\n",
+        ),
+        (".env", "SECRET=FAKE\n"),
+        ("ok.env", "A=1\n"),
+    ]);
+    let root = Root::new(&base).unwrap();
+    let plan = files::plan(&root, root.path()).unwrap();
+    assert!(plan.skip_dotenv && plan.skip_env_files);
+    let args: Vec<String> = plan
+        .args()
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(args.windows(2).any(|w| w == ["--env-file", "/dev/null"]));
+    assert_eq!(args.last().unwrap(), "--no-env-resolution");
+    assert_eq!(plan.errors.len(), 3, "{:?}", plan.errors);
+    assert!(
+        plan.errors[1].starts_with("service a: env_file contents withheld"),
+        "{:?}",
+        plan.errors
+    );
+    let open = root.clone().with_deny(&[] as &[&str]).unwrap();
+    let plan = files::plan(&open, open.path()).unwrap();
+    assert!(!plan.skip_dotenv && !plan.skip_env_files && plan.errors.is_empty());
 }

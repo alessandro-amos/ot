@@ -1508,6 +1508,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
  "toml",
 ]
 
@@ -1563,7 +1564,9 @@ dependencies = [
  "rmcp",
  "schemars",
  "serde",
+ "serde-saphyr",
  "serde_json",
+ "tempfile",
  "tokio",
  "toml",
 ]

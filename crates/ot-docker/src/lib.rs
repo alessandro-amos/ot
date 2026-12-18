@@ -3,7 +3,10 @@
 //! Nothing here starts, stops or execs into containers. Every tool runs one `docker` command with
 //! JSON output (`--format '{{json .}}'`, `inspect`, `compose config --format json`) and returns
 //! typed results; user strings are passed after `--` or as `--flag=value`, so they never become
-//! flags. Environment values that look like secrets, and passwords inside URLs, are masked.
+//! flags. Environment values whose names look like secrets become `***`, and URL credentials
+//! (`scheme://user:pw@`, `scheme://:pw@`, `scheme://token@`) are masked in env, commands and
+//! health output. `compose` reads only files inside the project that the deny list allows (see
+//! [`files`]).
 //!
 //! The CLI rather than the Engine API (`bollard`): it honors the user's docker context, config
 //! and credentials exactly as their shell does, `compose config` has no API equivalent, and it
@@ -11,17 +14,17 @@
 //!
 //! Options (`[ext.docker]`): `secret_patterns = ["REGEX", …]`, more variable names to mask.
 
+pub mod files;
 mod logs;
 mod mask;
 mod parse;
-pub mod run;
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ot_core::config::Options;
-use ot_core::{Extension, Page, PageArgs, Root, Routed, Window};
+use ot_core::run::{self, Limits};
+use ot_core::{Extension, OneOrMany, Page, PageArgs, Root, Routed, Window};
 use regex::{Regex, RegexBuilder};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{Json, tool, tool_router};
@@ -33,7 +36,6 @@ use tokio::process::Command;
 pub use logs::{ContainerLogs, Filter, Level};
 pub use mask::{Env, EnvMode, Masker};
 pub use parse::{Compose, ComposeLabels, Container, Health, Inspected, Service, Stat, json_lines};
-use run::{Limits, Output};
 
 const QUICK: Limits = Limits {
     timeout: Duration::from_secs(30),
@@ -60,24 +62,6 @@ pub fn extension(root: Root, options: &Options) -> Result<Arc<dyn Extension>, St
 pub struct Docker {
     root: Root,
     masker: Masker,
-}
-
-/// A name or a list of names.
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[serde(untagged)]
-pub enum OneOrMany {
-    One(String),
-    Many(Vec<String>),
-}
-
-impl OneOrMany {
-    #[must_use]
-    pub fn into_vec(self) -> Vec<String> {
-        match self {
-            Self::One(s) => vec![s],
-            Self::Many(v) => v,
-        }
-    }
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -232,7 +216,7 @@ impl Docker {
         if args.all == Some(true) {
             cmd.arg("--all");
         }
-        let rows = json_lines(&checked(run::run(cmd, QUICK).await?)?)?;
+        let rows = json_lines(&run::run(cmd, QUICK).await?.checked()?)?;
         let mut window = Window::new(args.page, 200);
         window.extend(rows.iter().map(Container::from_ps).filter(|c| {
             rx.as_ref().is_none_or(|rx| {
@@ -273,7 +257,9 @@ impl Docker {
             cmd.arg("--").arg(&name);
             let filter = Arc::clone(&filter);
             jobs.spawn(async move {
-                let out = run::run_merged(cmd, LOGS).await.and_then(checked);
+                let out = run::run_merged(cmd, LOGS)
+                    .await
+                    .and_then(run::Output::checked);
                 (
                     i,
                     out.map(|raw| filter.apply(name.clone(), &raw))
@@ -328,35 +314,25 @@ impl Docker {
     pub async fn snapshot(&self, args: StatsArgs) -> Result<Page<Stat>, String> {
         let mut cmd = docker(["stats", "--no-stream", "--format", "{{json .}}", "--"]);
         cmd.args(args.containers.map(OneOrMany::into_vec).unwrap_or_default());
-        let rows = json_lines(&checked(run::run(cmd, SLOW).await?)?)?;
+        let rows = json_lines(&run::run(cmd, SLOW).await?.checked()?)?;
         let mut window = Window::new(args.page, 200);
         window.extend(rows.iter().map(Stat::from_stats));
         Ok(window.finish())
     }
 
     /// # Errors
-    /// The path is missing, outside the project or withheld; docker compose fails.
+    /// See [`files::plan`]; docker compose fails.
     pub async fn compose_config(&self, args: ComposeArgs) -> Result<Compose, String> {
-        let path = self
-            .root
-            .check_read(&self.root.resolve(args.path.as_deref()))?;
-        let mut cmd = docker(["compose"]);
-        let dir = if path.is_file() {
-            cmd.arg("--file").arg(&path);
-            path.parent().unwrap_or(Path::new("/")).to_path_buf()
-        } else {
-            path
-        };
-        cmd.args(["config", "--format", "json"]).current_dir(dir);
-        let cfg: Value = serde_json::from_str(&checked(run::run(cmd, SLOW).await?)?)
+        let plan = files::plan(&self.root, &self.root.resolve(args.path.as_deref()))?;
+        let mut cmd = Command::new("docker");
+        cmd.args(plan.args()).current_dir(&plan.dir);
+        let cfg: Value = serde_json::from_str(&run::run(cmd, SLOW).await?.checked()?)
             .map_err(|e| format!("unexpected docker compose output: {e}"))?;
         let want = args.services.map(OneOrMany::into_vec).unwrap_or_default();
-        Ok(Compose::from_config(
-            &cfg,
-            &want,
-            &self.masker,
-            args.env.unwrap_or_default(),
-        ))
+        let mut summary =
+            Compose::from_config(&cfg, &want, &self.masker, args.env.unwrap_or_default());
+        summary.errors = (!plan.errors.is_empty()).then_some(plan.errors);
+        Ok(summary)
     }
 }
 
@@ -364,15 +340,6 @@ fn docker<'a>(args: impl IntoIterator<Item = &'a str>) -> Command {
     let mut cmd = Command::new("docker");
     cmd.args(args);
     cmd
-}
-
-/// Stdout of a successful run; the command's message otherwise.
-fn checked(out: Output) -> Result<String, String> {
-    if out.status.success() {
-        Ok(out.stdout)
-    } else {
-        Err(out.failure())
-    }
 }
 
 fn regex(pattern: &str) -> Result<Regex, String> {
