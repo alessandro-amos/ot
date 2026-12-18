@@ -10,9 +10,10 @@
 //!
 //! Read policy: the file argument must pass [`Root::check_read`]; every file the server reports
 //! must pass [`Root::may_show`] (results elsewhere are dropped and counted in `errors`, snippets
-//! are read only from such files, and a hover whose definition lies in a withheld file is
-//! refused). The server itself still reads whatever the project includes, so its own text (such
-//! as a hover) is filtered only through those definition targets.
+//! are read only from such files, and a hover whose definition, declaration or type definition
+//! lies in a withheld file is refused). The server itself still reads whatever the project
+//! includes, so values it computes from withheld files (a local initialized from a denied
+//! constant shows that value on hover) cannot be policed without hiding those files from it.
 //!
 //! Built-in servers by file extension: rust-analyzer (`.rs`), clangd (C/C++), pyright (`.py`),
 //! typescript-language-server (TS/JS), gopls (`.go`). See [`lang::Languages::from_options`] for
@@ -339,7 +340,7 @@ impl Lsp {
     /// See [`Lsp::at`].
     pub async fn definition_page(&self, args: AtArgs) -> Result<Page<FileLocs>, String> {
         let (session, params) = self.at(&args.at).await?;
-        let targets = definitions(&session, params).await?;
+        let targets = definitions(&session, "textDocument/definition", params).await?;
         Ok(grouped(self.locs(targets), args.page, 10, file_locs))
     }
 
@@ -365,8 +366,18 @@ impl Lsp {
             .request("textDocument/hover", params.clone())
             .await?;
         if hover.is_some() {
-            // The text may quote a withheld file (a denied header the file includes).
-            let targets = definitions(&session, params).await?;
+            // The text may quote a withheld file (a denied header the file includes): its
+            // definition, its declaration (where doc comments often live) or its type.
+            let mut targets =
+                definitions(&session, "textDocument/definition", params.clone()).await?;
+            for (method, provider) in [
+                ("textDocument/declaration", "declarationProvider"),
+                ("textDocument/typeDefinition", "typeDefinitionProvider"),
+            ] {
+                if session.supports(provider) {
+                    targets.extend(definitions(&session, method, params.clone()).await?);
+                }
+            }
             let withheld = targets
                 .iter()
                 .any(|(uri, _)| uri_to_path(uri.as_str()).is_some_and(|p| !self.root.may_show(&p)));
@@ -649,13 +660,14 @@ fn page<T: Serialize>(items: Vec<T>, args: PageArgs, default: usize) -> Page<T> 
     window.finish()
 }
 
-/// Targets of `textDocument/definition` at `params`.
+/// Targets of `textDocument/definition` (or `declaration` / `typeDefinition`, same answer shape)
+/// at `params`.
 async fn definitions(
     session: &Session,
+    method: &str,
     params: Value,
 ) -> Result<Vec<(lsp_types::Uri, Position)>, String> {
-    let response: Option<GotoDefinitionResponse> =
-        session.request("textDocument/definition", params).await?;
+    let response: Option<GotoDefinitionResponse> = session.request(method, params).await?;
     Ok(match response {
         None => Vec::new(),
         Some(GotoDefinitionResponse::Scalar(l)) => vec![(l.uri, l.range.start)],

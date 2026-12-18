@@ -34,8 +34,11 @@ as `<ext>_<tool>`; the client turns schemas into TypeScript (`tools.ot.search_gr
   action = tool name, resource `*`).
 - **One deny list per project.** Top-level `deny = [...]` in `.ot.toml` (gitignore syntax; default
   `.env`, `.env.*`, `!.env.example`) lives in `Root`; every built-in extension withholds those
-  contents (`search`/`ast` skip them, `lsp` refuses the file and omits snippet text). External
-  servers read files themselves and are not covered.
+  contents (`search`/`ast` skip them, `lsp` refuses the file, omits results and snippets in withheld
+  files, and refuses a hover whose definition, declaration or type is withheld). Values a language
+  server computes from withheld files (a local initialized from a denied constant) cannot be policed
+  without hiding those files from the server. External servers read files themselves and are not
+  covered.
 
 ## Extensions
 

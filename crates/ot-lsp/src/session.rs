@@ -23,6 +23,8 @@ pub struct Session {
     conn: Connection,
     initialized: Instant,
     request_timeout: Duration,
+    /// The server's `capabilities` from `initialize`.
+    capabilities: Value,
     /// Open documents by URI.
     docs: Mutex<HashMap<String, Doc>>,
 }
@@ -92,15 +94,19 @@ impl Session {
                     "hover": {"contentFormat": ["markdown", "plaintext"]},
                     "callHierarchy": {},
                     "definition": {"linkSupport": true},
+                    "declaration": {"linkSupport": true},
+                    "typeDefinition": {"linkSupport": true},
                     "references": {},
                 },
                 "window": {"workDoneProgress": true},
                 "experimental": {"serverStatusNotification": true},
             },
         });
-        conn.request("initialize", params, request_timeout)
+        let initialized = conn
+            .request("initialize", params, request_timeout)
             .await
             .map_err(|e| format!("`{}` {e}", conn.program()))?;
+        let capabilities = initialized.get("capabilities").cloned().unwrap_or_default();
         conn.notify("initialized", json!({}), request_timeout)
             .await?;
         Ok(Self {
@@ -108,8 +114,17 @@ impl Session {
             conn,
             initialized: Instant::now(),
             request_timeout,
+            capabilities,
             docs: Mutex::default(),
         })
+    }
+
+    /// Whether the server announced `provider` (e.g. `declarationProvider`) in `initialize`.
+    #[must_use]
+    pub fn supports(&self, provider: &str) -> bool {
+        self.capabilities
+            .get(provider)
+            .is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)))
     }
 
     #[must_use]

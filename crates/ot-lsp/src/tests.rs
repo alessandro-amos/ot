@@ -830,3 +830,32 @@ async fn open_documents_follow_the_disk() {
         .unwrap();
     assert_eq!(gone.total, 0, "{:?}", gone.items);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn hover_is_refused_when_the_declaration_is_withheld() {
+    if !installed("clangd") {
+        eprintln!("skipped: clangd not installed");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    write_tree(
+        tmp.path(),
+        &[
+            ("secret.hpp", "/// SECRET_DOC\nvoid api();\n"),
+            (
+                "main.cpp",
+                "#include \"secret.hpp\"\nvoid api() {}\nvoid use() { api(); }\n",
+            ),
+        ],
+    );
+    let root = Root::new(tmp.path())
+        .unwrap()
+        .with_deny(&["secret.hpp"])
+        .unwrap();
+    let lsp = Lsp::new(root, &Options::new()).unwrap();
+    // The definition is in main.cpp (allowed); the doc comment lives on the denied declaration.
+    let err = lsp.hover_text(at("main.cpp", 3, 14).at).await.unwrap_err();
+    assert_eq!(err, "contents withheld by the deny list");
+    let hover = lsp.hover_text(at("main.cpp", 3, 6).at).await.unwrap();
+    assert!(hover.text.contains("use"), "{}", hover.text);
+}
