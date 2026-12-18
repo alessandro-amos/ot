@@ -879,7 +879,7 @@ mod tests {
     const W: Tier = Tier::Unsafe;
     const X: Tier = Tier::Dangerous;
 
-    /// (engine, sql, class, `full_table`, error): the cases of codemode-tools' `tests/test_db.py`.
+    /// (engine, sql, class, `full_table`, error): the cases of the earlier Python implementation's tests.
     /// One intended change: `WITH … DELETE` without WHERE is now full-table.
     const CASES: &[(Engine, &str, Tier, bool, bool)] = &[
         (Mysql, "SELECT * FROM t", R, false, false),

@@ -124,7 +124,7 @@ mod tests {
         assert_eq!(ok(":(glob)mica/**/*.py"), ":(glob)**/*.py");
         for bad in [
             "micaX/a",
-            "meridian/a",
+            "other/a",
             "*.py",
             "mica/../x",
             ":/mica",

@@ -3,6 +3,7 @@ name = "ot-django"
 description = "ot extension: Django introspection (models, urls, migrations, settings, commands) from each project's live app registry."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

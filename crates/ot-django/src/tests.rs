@@ -277,7 +277,7 @@ fn fake_project(doc: &str) -> (tempfile::TempDir, Django) {
     let fake = write(
         &root,
         "fake-python",
-        "echo run >> runs.log\necho noise\nprintf '%s' '<<<CODEMODE-TOOLS-DJANGO>>>'\ncat doc.json\n",
+        "echo run >> runs.log\necho noise\nprintf '%s' '<<<OT-DJANGO>>>'\ncat doc.json\n",
     );
     write(&root, "other/manage.py", "");
     let opts: Options = format!(

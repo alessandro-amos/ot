@@ -8,7 +8,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 /// Printed right before the JSON document, so noise on stdout (prints at import time) is skipped.
-pub const MARK: &str = "<<<CODEMODE-TOOLS-DJANGO>>>";
+pub const MARK: &str = "<<<OT-DJANGO>>>";
 
 /// A section's value, or why it is missing: the script could not build it (`{"error", "trace"}`)
 /// or its shape was not the expected one (so one odd section never sinks the others).

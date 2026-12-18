@@ -1,6 +1,6 @@
 """Runs INSIDE a Django project's interpreter and prints its structure as one JSON document.
 
-Invoked by codemode_tools.django as `python django_dump.py` with DJANGO_SETTINGS_MODULE set and
+Invoked by ot-django as `python django_dump.py` with DJANGO_SETTINGS_MODULE set and
 cwd = the project dir. Every section is best-effort: a failure becomes {"error": ...} so a missing
 database still yields models and urls. Imports only stdlib + Django.
 """
@@ -12,7 +12,7 @@ import re
 import sys
 import traceback
 
-MARK = "<<<CODEMODE-TOOLS-DJANGO>>>"
+MARK = "<<<OT-DJANGO>>>"
 # Secret-name regexes from ot (its shared list plus the project's `secret_patterns`). Without them
 # every setting with a value is masked: failing closed beats a second copy of the list.
 SECRET_NAMES = json.loads(os.environ.get("OT_SECRET_NAMES") or '[""]')
