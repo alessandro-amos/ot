@@ -74,7 +74,7 @@ first needed, so 40-odd tools cost no context up front). Differences from OpenCo
   ```json
   { "permissions": {
       "allow": ["mcp__ot"],
-      "ask": ["mcp__ot__db_exec_write", "mcp__ot__db_batch_write", "mcp__ot__db_tunnel_close_write", "mcp__ot__test_run"]
+      "ask": ["mcp__ot__db_exec_write", "mcp__ot__db_batch_write", "mcp__ot__db_tunnel_close_write", "mcp__ot__test_run_write"]
   } }
   ```
 
