@@ -1,0 +1,182 @@
+//! What differs between Unix and Windows, in one place: the home directory and the config, cache
+//! and state directories under it, canonical paths, paths as agents see them, and finding a
+//! program in `PATH`.
+//!
+//! The directories are the same on every system: `$XDG_CONFIG_HOME` else `~/.config`,
+//! `$XDG_CACHE_HOME` else `~/.cache`, `$XDG_STATE_HOME` else `~/.local/state`, where `~` is
+//! `$HOME`, else (Windows) `%USERPROFILE%`.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+/// `$HOME`, else `%USERPROFILE%` on Windows; `None` when neither is set.
+#[must_use]
+pub fn home_dir() -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    let home = var("HOME");
+    #[cfg(windows)]
+    let home = home.or_else(|| var("USERPROFILE"));
+    home.map(PathBuf::from)
+}
+
+/// `$<xdg>` when set, else `~/<fallback>`.
+fn xdg(var: &str, fallback: &str) -> Option<PathBuf> {
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home_dir().map(|h| h.join(fallback)))
+}
+
+/// `$XDG_CONFIG_HOME`, else `~/.config`.
+#[must_use]
+pub fn config_dir() -> Option<PathBuf> {
+    xdg("XDG_CONFIG_HOME", ".config")
+}
+
+/// `$XDG_CACHE_HOME`, else `~/.cache`.
+#[must_use]
+pub fn cache_dir() -> Option<PathBuf> {
+    xdg("XDG_CACHE_HOME", ".cache")
+}
+
+/// `$XDG_STATE_HOME`, else `~/.local/state`.
+#[must_use]
+pub fn state_dir() -> Option<PathBuf> {
+    xdg("XDG_STATE_HOME", ".local/state")
+}
+
+/// `~/x` (or `~\x` on Windows) → the home directory joined with `x`; anything else as given.
+#[must_use]
+pub fn expand_home(path: &str) -> PathBuf {
+    let rest = path
+        .strip_prefix("~/")
+        .or_else(|| path.strip_prefix("~\\").filter(|_| cfg!(windows)));
+    match (rest, home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// [`std::fs::canonicalize`], without the `\\?\` prefix Windows adds when the path does not
+/// need it, so canonical paths compare equal to the ones tools and language servers print.
+///
+/// # Errors
+/// Same as [`std::fs::canonicalize`].
+pub fn canonicalize(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
+    dunce::canonicalize(path)
+}
+
+/// A path as text with `/` between components on every system.
+#[must_use]
+pub fn slash(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
+    }
+}
+
+/// Whether `path` is absolute on any system this runs on: `/x`, `\x`, `C:...`, `\\server` or
+/// `\\?\`. Tool arguments that must stay relative are checked with this, not with
+/// [`Path::is_absolute`], which on Unix accepts `C:\x` as relative.
+#[must_use]
+pub fn looks_absolute(path: &str) -> bool {
+    let b = path.as_bytes();
+    path.starts_with(['/', '\\']) || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+}
+
+/// `program` as the OS should start it. On Windows, a bare name is looked up in `PATH` with
+/// `PATHEXT`, so npm's `.cmd` shims (`typescript-language-server.cmd`) are found; `Command::new`
+/// alone only tries `.exe`. A name that is not found, or anything with a directory part, is
+/// returned unchanged so the spawn reports it. Elsewhere `program` is returned as is.
+#[must_use]
+pub fn program(program: impl AsRef<OsStr>) -> PathBuf {
+    let program = Path::new(program.as_ref());
+    #[cfg(windows)]
+    if program.components().count() == 1
+        && let Ok(found) = which::which(program)
+    {
+        return found;
+    }
+    program.to_path_buf()
+}
+
+/// [`tokio::process::Command::new`] with [`program`].
+#[must_use]
+pub fn command(name: impl AsRef<OsStr>) -> tokio::process::Command {
+    tokio::process::Command::new(program(name))
+}
+
+/// [`std::process::Command::new`] with [`program`].
+#[must_use]
+pub fn std_command(name: impl AsRef<OsStr>) -> std::process::Command {
+    std::process::Command::new(program(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn absolute_in_any_syntax() {
+        for p in [
+            "/etc",
+            "\\x",
+            "C:\\x",
+            "c:x",
+            "\\\\?\\C:\\x",
+            "\\\\srv\\share",
+        ] {
+            assert!(looks_absolute(p), "{p}");
+        }
+        for p in ["a/b", "a\\b", ".", "", "1:x"] {
+            assert!(!looks_absolute(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn unknown_programs_pass_through() {
+        assert_eq!(
+            program("ot-no-such-program"),
+            Path::new("ot-no-such-program")
+        );
+        assert_eq!(program("dir/x"), Path::new("dir/x"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn finds_cmd_shims() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("ot-shim-test.cmd"),
+            "@echo off\r\necho %1\r\n",
+        )
+        .unwrap();
+        let path = std::env::join_paths(std::iter::once(dir.path().to_path_buf()).chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+        ))
+        .unwrap();
+        let found = which::which_in("ot-shim-test", Some(path), ".").unwrap();
+        assert!(
+            found
+                .to_string_lossy()
+                .to_lowercase()
+                .ends_with("ot-shim-test.cmd")
+        );
+        // Rust escapes .cmd arguments for cmd.exe (CVE-2024-24576) or refuses them.
+        let out = std::process::Command::new(&found)
+            .arg("a&echo injected")
+            .output();
+        if let Ok(out) = out {
+            assert!(!String::from_utf8_lossy(&out.stdout).contains("\r\ninjected"));
+        }
+    }
+
+    #[test]
+    fn slashes() {
+        assert_eq!(slash(Path::new("a/b")), "a/b");
+        #[cfg(windows)]
+        assert_eq!(slash(Path::new("a\\b")), "a/b");
+    }
+}

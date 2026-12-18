@@ -5,15 +5,13 @@
 //! to overflow ends the call without waiting for the other one (a capped result would be silently
 //! incomplete, and a child that keeps writing to stderr must not hold the call open).
 //!
-//! The child runs in a process group of its own, and the whole group is killed on timeout,
-//! overflow or when the call is dropped, so workers it started (a test runner's `--parallel`)
-//! do not outlive it. After a normal exit the group is left alone.
+//! The child runs in a process group of its own (a Job Object on Windows), and the whole group
+//! is killed on timeout, overflow or when the call is dropped, so workers it started (a test
+//! runner's `--parallel`) do not outlive it. After a normal exit the group is left alone.
 
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
-use nix::sys::signal::{Signal, killpg};
-use nix::unistd::Pid;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
@@ -85,8 +83,8 @@ pub async fn run(mut cmd: Command, limits: Limits) -> Result<Output, String> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .process_group(0);
+        .kill_on_drop(true);
+    isolate(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| spawn_error(&program, &e))?;
     drop(cmd);
     // Declared after `child`, so it is dropped (and kills the group) first.
@@ -125,18 +123,16 @@ pub async fn run_merged(mut cmd: Command, limits: Limits) -> Result<Output, Stri
     cmd.stdin(Stdio::null())
         .stdout(writer)
         .stderr(writer2)
-        .kill_on_drop(true)
-        .process_group(0);
+        .kill_on_drop(true);
+    isolate(&mut cmd);
     let spawned = cmd.spawn();
     // The command holds the pipe's write ends; drop them so the read end sees EOF when the child
     // (and anything it spawned) exits.
     drop(cmd);
     let mut child = spawned.map_err(|e| spawn_error(&program, &e))?;
     let mut group = Group::of(&child);
-    let reader = tokio::net::unix::pipe::Receiver::from_owned_fd(reader.into())
-        .map_err(|e| format!("pipe: {e}"))?;
     let work = async {
-        let stdout = read_capped(reader, limits.cap, &program).await?;
+        let stdout = read_pipe(reader, limits.cap, &program).await?;
         let status = child.wait().await.map_err(|e| format!("{program}: {e}"))?;
         Ok(Output {
             status,
@@ -151,16 +147,31 @@ pub async fn run_merged(mut cmd: Command, limits: Limits) -> Result<Output, Stri
     out
 }
 
-/// Kills the child's process group when dropped, unless the child was reaped normally.
-struct Group(Option<Pid>);
+/// Starts the child as the leader of a new process group; on Windows, without a console window
+/// of its own (an MCP server started by a GUI client would flash one per call).
+fn isolate(cmd: &mut Command) {
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
 
+/// `CREATE_NO_WINDOW` from the Win32 process creation flags.
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Kills the child's process group when dropped, unless the child was reaped normally.
+#[cfg(unix)]
+struct Group(Option<nix::unistd::Pid>);
+
+#[cfg(unix)]
 impl Group {
     fn of(child: &tokio::process::Child) -> Self {
         Self(
             child
                 .id()
                 .and_then(|id| i32::try_from(id).ok())
-                .map(Pid::from_raw),
+                .map(nix::unistd::Pid::from_raw),
         )
     }
 
@@ -172,13 +183,76 @@ impl Group {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Group {
     fn drop(&mut self) {
         if let Some(pgid) = self.0.take() {
             // The leader is not reaped yet, so `pgid` still names its group.
-            let _ = killpg(pgid, Signal::SIGKILL);
+            let _ = nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGKILL);
         }
     }
+}
+
+/// A Job Object holding the child and everything it starts, killed when the job's handle closes
+/// (on drop) unless the child exited normally. A process the child starts in the instant before
+/// it joins the job is not in it.
+#[cfg(windows)]
+struct Group(Option<win32job::Job>);
+
+#[cfg(windows)]
+impl Group {
+    fn of(child: &tokio::process::Child) -> Self {
+        let job = || {
+            let mut info = win32job::ExtendedLimitInfo::new();
+            info.limit_kill_on_job_close();
+            let job = win32job::Job::create_with_limit_info(&info).ok()?;
+            job.assign_process(child.raw_handle()? as isize).ok()?;
+            Some(job)
+        };
+        Self(job())
+    }
+
+    /// After a clean exit, whatever the child left running is left alone, as on Unix.
+    fn settle(&mut self, exited: bool) {
+        if exited && let Some(job) = self.0.take() {
+            let _ = job.set_extended_limit_info(win32job::ExtendedLimitInfo::new().clear_limits());
+        }
+    }
+}
+
+/// The read end of an anonymous pipe, read to the end or past `cap`.
+#[cfg(unix)]
+async fn read_pipe(
+    reader: std::io::PipeReader,
+    cap: usize,
+    program: &str,
+) -> Result<String, String> {
+    let reader = tokio::net::unix::pipe::Receiver::from_owned_fd(reader.into())
+        .map_err(|e| format!("pipe: {e}"))?;
+    read_capped(reader, cap, program).await
+}
+
+/// Windows has no async anonymous pipes in tokio: a thread reads it. It ends at EOF, which comes
+/// when the child and its job are gone.
+#[cfg(windows)]
+async fn read_pipe(
+    reader: std::io::PipeReader,
+    cap: usize,
+    program: &str,
+) -> Result<String, String> {
+    use std::io::Read;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let limit = u64::try_from(cap).unwrap_or(u64::MAX).saturating_add(1);
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let read = reader.take(limit).read_to_end(&mut buf).map(|_| buf);
+        let _ = tx.send(read);
+    });
+    let buf = rx
+        .await
+        .map_err(|_| format!("{program}: pipe reader stopped"))?
+        .map_err(|e| format!("{program}: {e}"))?;
+    capped(buf, cap, program)
 }
 
 /// The whole stream, or an error as soon as it passes `cap` bytes.
@@ -193,6 +267,10 @@ async fn read_capped(
         .read_to_end(&mut buf)
         .await
         .map_err(|e| format!("{program}: {e}"))?;
+    capped(buf, cap, program)
+}
+
+fn capped(buf: Vec<u8>, cap: usize, program: &str) -> Result<String, String> {
     if buf.len() > cap {
         return Err(format!(
             "{program}: output passed {} KiB; narrow the request",
@@ -204,9 +282,13 @@ async fn read_capped(
 
 fn program_name(cmd: &Command) -> String {
     let program = std::path::Path::new(cmd.as_std().get_program());
-    program
-        .file_name()
-        .unwrap_or(program.as_os_str())
+    // `C:\...\git.exe`, found by `sys::program`, is shown as `git`.
+    let name = if cfg!(windows) {
+        program.file_stem()
+    } else {
+        program.file_name()
+    };
+    name.unwrap_or(program.as_os_str())
         .to_string_lossy()
         .into_owned()
 }
@@ -240,6 +322,7 @@ mod tests {
             .block_on(f)
     }
 
+    #[cfg(unix)]
     fn sh(script: &str) -> Command {
         let mut cmd = Command::new("sh");
         cmd.args(["-c", script]);
@@ -253,6 +336,7 @@ mod tests {
         assert_eq!(tail("aéé", 2), "éé");
     }
 
+    #[cfg(unix)]
     #[test]
     fn exit_codes_and_streams() {
         let out = block_on(run(sh("printf abc; printf err >&2; exit 3"), QUICK)).unwrap();
@@ -265,6 +349,7 @@ mod tests {
         assert_eq!(ok.checked().unwrap(), "fine\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn overflow_fails_fast_on_either_stream() {
         let started = std::time::Instant::now();
@@ -286,16 +371,26 @@ mod tests {
             timeout: Duration::from_millis(100),
             cap: 1024,
         };
-        let err = block_on(run(sh("exec sleep 5"), quick)).unwrap_err();
-        assert_eq!(err, "sh: timed out after 0s");
+        #[cfg(unix)]
+        {
+            let err = block_on(run(sh("exec sleep 5"), quick)).unwrap_err();
+            assert_eq!(err, "sh: timed out after 0s");
+        }
+        #[cfg(windows)]
+        {
+            let err = block_on(run(cmd("ping -n 6 127.0.0.1"), quick)).unwrap_err();
+            assert_eq!(err, "cmd: timed out after 0s");
+        }
         let err = block_on(run(Command::new("ot-no-such-program"), QUICK)).unwrap_err();
         assert_eq!(err, "ot-no-such-program not found in PATH");
     }
 
+    #[cfg(unix)]
     fn alive(pid: i32) -> bool {
-        nix::sys::signal::kill(Pid::from_raw(pid), None).is_ok()
+        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok()
     }
 
+    #[cfg(unix)]
     fn leaves_no_orphan(merged: bool) {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("pid");
@@ -310,7 +405,11 @@ mod tests {
             block_on(run(sh(&script), quick)).unwrap_err()
         };
         assert!(err.contains("timed out"), "{err}");
-        let pid: i32 = std::fs::read_to_string(&file).unwrap().trim().parse().unwrap();
+        let pid: i32 = std::fs::read_to_string(&file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while alive(pid) && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
@@ -318,12 +417,14 @@ mod tests {
         assert!(!alive(pid), "background sleep {pid} outlived the call");
     }
 
+    #[cfg(unix)]
     #[test]
     fn timeout_kills_the_whole_group() {
         leaves_no_orphan(false);
         leaves_no_orphan(true);
     }
 
+    #[cfg(unix)]
     #[test]
     fn merged_keeps_stream_order() {
         let out = block_on(run_merged(
@@ -333,6 +434,32 @@ mod tests {
         .unwrap();
         assert_eq!(out.stdout, "1\n2\n3\n4\n");
         let err = block_on(run_merged(sh("yes >&2"), QUICK)).unwrap_err();
+        assert!(err.contains("output passed"), "{err}");
+    }
+
+    #[cfg(windows)]
+    fn cmd(script: &str) -> Command {
+        let mut cmd = crate::sys::command("cmd");
+        cmd.args(["/D", "/C", script]);
+        cmd
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_streams_and_merge() {
+        let out = block_on(run(cmd("echo abc& echo err 1>&2& exit /b 3"), QUICK)).unwrap();
+        assert_eq!((out.stdout.trim(), out.stderr.trim()), ("abc", "err"));
+        assert_eq!(out.status.code(), Some(3));
+        let out = block_on(run_merged(cmd("echo 1& echo 2 1>&2& echo 3"), QUICK)).unwrap();
+        assert_eq!(
+            out.stdout.replace("\r\n", "\n").replace(" \n", "\n"),
+            "1\n2\n3\n"
+        );
+        let err = block_on(run_merged(
+            cmd("for /L %i in (1,1,500) do @echo xxxxxxxxxx"),
+            QUICK,
+        ))
+        .unwrap_err();
         assert!(err.contains("output passed"), "{err}");
     }
 }

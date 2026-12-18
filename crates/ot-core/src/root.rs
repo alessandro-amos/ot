@@ -17,7 +17,7 @@ impl Root {
     /// # Errors
     /// Fails when `dir` does not exist or cannot be canonicalized.
     pub fn new(dir: impl AsRef<Path>) -> std::io::Result<Self> {
-        let path = dir.as_ref().canonicalize()?;
+        let path = crate::sys::canonicalize(dir)?;
         let deny = Deny::new(&path, DEFAULT_DENY).map_err(std::io::Error::other)?;
         Ok(Self {
             path,
@@ -54,7 +54,7 @@ impl Root {
     /// A message naming `path` as the agent sees it: unresolvable, outside the project, or withheld.
     pub fn check_read(&self, path: &Path) -> Result<PathBuf, String> {
         let shown = self.display(path);
-        let real = path.canonicalize().map_err(|e| format!("{shown}: {e}"))?;
+        let real = crate::sys::canonicalize(path).map_err(|e| format!("{shown}: {e}"))?;
         if !real.starts_with(&self.path) {
             return Err(format!("outside the project: {shown}"));
         }
@@ -69,7 +69,7 @@ impl Root {
     /// path exists and whose file name is not on the deny list.
     #[must_use]
     pub fn may_show(&self, path: &Path) -> bool {
-        let Ok(real) = path.canonicalize() else {
+        let Ok(real) = crate::sys::canonicalize(path) else {
             return false;
         };
         if real.starts_with(&self.path) || path.starts_with(&self.path) {
@@ -99,10 +99,7 @@ impl Root {
     /// Path shown to the agent: relative to root when inside it, absolute otherwise.
     #[must_use]
     pub fn display(&self, path: &Path) -> String {
-        path.strip_prefix(&self.path)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .into_owned()
+        crate::sys::slash(path.strip_prefix(&self.path).unwrap_or(path))
     }
 }
 

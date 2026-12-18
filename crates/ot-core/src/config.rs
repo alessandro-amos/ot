@@ -127,11 +127,11 @@ impl Config {
         let trust = global_file.as_ref().map_or(&[][..], |f| f.trust.as_slice());
         let project_dir = project
             .as_ref()
-            .and_then(|p| p.parent()?.canonicalize().ok());
+            .and_then(|p| crate::sys::canonicalize(p.parent()?).ok());
         let project_trusted = project_dir.is_some_and(|dir| {
             trust
                 .iter()
-                .any(|t| expand(t).canonicalize().ok() == Some(dir.clone()))
+                .any(|t| crate::sys::canonicalize(expand(t)).ok() == Some(dir.clone()))
         });
         let files = (global
             .zip(global_file)
@@ -181,19 +181,10 @@ fn global_file() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("OT_CONFIG") {
         return Some(PathBuf::from(p));
     }
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("ot").join("config.toml"))
+    Some(crate::sys::config_dir()?.join("ot").join("config.toml"))
 }
 
-/// `~/x` → `$HOME/x`.
-fn expand(path: &str) -> PathBuf {
-    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
-        _ => PathBuf::from(path),
-    }
-}
+use crate::sys::expand_home as expand;
 
 fn project_file(cwd: &Path) -> Option<PathBuf> {
     cwd.ancestors()

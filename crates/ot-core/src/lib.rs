@@ -19,6 +19,7 @@ mod root;
 pub mod run;
 mod schema;
 mod secret;
+pub mod sys;
 
 pub use args::OneOrMany;
 pub use config::Config;
