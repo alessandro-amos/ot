@@ -3,12 +3,13 @@
 
 use std::collections::BTreeMap;
 
+use ot_core::SecretNames;
 use regex::{Regex, RegexBuilder};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-const SECRET_KEY: &str =
-    "PASS|SECRET|TOKEN|KEY|CREDENTIAL|PRIVATE|SALT|SIGNING|AUTH|COOKIE|SESSION";
+/// Besides [`ot_core::SECRET_WORDS`]: names that hold secrets in container environments.
+const ENV_WORDS: [&str; 3] = ["AUTH", "COOKIE", "SESSION"];
 /// URL userinfo: `scheme://` then `user:password@` (user may be empty: `redis://:pw@host`) or
 /// a lone `token@`. The password runs to the last `@` before whitespace or a quote, so a password
 /// holding `/` or `#` is still covered (over-masking `host:port/path?a@b` is the accepted cost).
@@ -35,35 +36,32 @@ pub enum Env {
 
 #[derive(Debug, Clone)]
 pub struct Masker {
-    keys: Vec<Regex>,
+    names: SecretNames,
     userinfo: Regex,
 }
 
 impl Masker {
-    /// `extra`: more variable-name regexes to mask (case-insensitive).
+    /// `extra`: more secret names ([`SecretNames`] patterns: glob, else regex found anywhere).
     ///
     /// # Errors
-    /// An invalid regex in `extra`.
+    /// An invalid pattern in `extra`.
     pub fn new<S: AsRef<str>>(extra: &[S]) -> Result<Self, String> {
-        let keys = std::iter::once(SECRET_KEY)
+        let words: Vec<&str> = ENV_WORDS
+            .iter()
+            .copied()
             .chain(extra.iter().map(AsRef::as_ref))
-            .map(|p| {
-                RegexBuilder::new(p)
-                    .case_insensitive(true)
-                    .build()
-                    .map_err(|e| format!("secret pattern `{p}`: {e}"))
-            })
-            .collect::<Result<_, _>>()?;
+            .collect();
+        let names = SecretNames::new(&words)?;
         let userinfo = RegexBuilder::new(URL_USERINFO)
             .case_insensitive(true)
             .build()
             .map_err(|e| e.to_string())?;
-        Ok(Self { keys, userinfo })
+        Ok(Self { names, userinfo })
     }
 
     #[must_use]
     pub fn is_secret(&self, key: &str) -> bool {
-        self.keys.iter().any(|r| r.is_match(key))
+        self.names.is_secret(key)
     }
 
     #[must_use]

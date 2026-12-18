@@ -12,7 +12,9 @@
 //! and credentials exactly as their shell does, `compose config` has no API equivalent, and it
 //! adds no async HTTP stack for a few calls a minute.
 //!
-//! Options (`[ext.docker]`): `secret_patterns = ["REGEX", …]`, more variable names to mask.
+//! Options (`[ext.docker]`): `secret_patterns = ["*_WEBHOOK", "^STRIPE_", …]`, more variable names
+//! to mask besides [`ot_core::SECRET_WORDS`] and `AUTH`/`COOKIE`/`SESSION` (case-insensitive; a
+//! pattern with `*`/`?` is a glob on the whole name, anything else a regex found anywhere).
 
 pub mod files;
 mod logs;

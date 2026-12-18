@@ -54,6 +54,23 @@ fn secret_keys_and_url_passwords_are_masked() {
 }
 
 #[test]
+fn portuguese_and_glob_secret_names() {
+    let m = Masker::new(&["*_HOOK"]).unwrap();
+    for key in [
+        "CONVERSAS_HELPDESK_SEGREDO",
+        "SENHA_BANCO",
+        "CHAVE_API",
+        "DB_PWD",
+        "SLACK_HOOK",
+        "SESSION_ID",
+    ] {
+        assert_eq!(m.value(key, "v"), "***", "{key}");
+    }
+    assert_eq!(m.value("SLACK_HOOK_NAME", "v"), "v");
+    assert_eq!(m.value("TIME_ZONE", "v"), "v");
+}
+
+#[test]
 fn extra_secret_patterns() {
     let m = Masker::new(&["^STRIPE_"]).unwrap();
     assert_eq!(m.value("stripe_live", "sk"), "***");
@@ -363,7 +380,10 @@ fn compose_never_searches_above_the_given_dir() {
     ]);
     let root = Root::new(base.join("nested")).unwrap();
     let err = files::plan(&root, root.path()).unwrap_err();
-    assert!(err.starts_with("no compose file in . (compose.yaml"), "{err}");
+    assert!(
+        err.starts_with("no compose file in . (compose.yaml"),
+        "{err}"
+    );
     let err = files::plan(&root, &root.resolve(Some("../compose.yaml"))).unwrap_err();
     assert!(err.contains("outside the project"), "{err}");
 }

@@ -27,6 +27,7 @@
 //! uv_python = "3.13"           # --python for `uv run` (projects without .venv)
 //! discover = ["backend"]       # where to look for manage.py (default: the root), root-relative
 //! skip_dirs = ["generated"]    # more directories never walked
+//! secret_patterns = ["*_HOOK"] # more setting names to mask, as in [ext.docker]
 //! [ext.django.projects.api]    # explicit projects (then the root is not searched)
 //! path = "backend"
 //! settings = "config.settings"
@@ -42,7 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use ot_core::config::Options;
-use ot_core::{Extension, OneOrMany, Page, PageArgs, Root, Routed, Window};
+use ot_core::{Extension, OneOrMany, Page, PageArgs, Root, Routed, SecretNames, Window};
 use regex::{Regex, RegexBuilder};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{Json, tool, tool_router};
@@ -82,6 +83,8 @@ pub struct Django {
 #[derive(Debug, Default)]
 struct Config {
     uv_python: Option<String>,
+    /// Secret-name regexes for the script, as a JSON list (see [`SecretNames::sources`]).
+    secret_names: String,
     discover: Vec<PathBuf>,
     skip_dirs: BTreeSet<String>,
     projects: Vec<(String, ProjectSpec)>,
@@ -594,16 +597,18 @@ impl Django {
         let refresh = target.refresh == Some(true);
         let gate = Arc::new(tokio::sync::Semaphore::new(PARALLEL));
         let uv_python = self.config.uv_python.clone();
+        let secret_names = Arc::new(self.config.secret_names.clone());
         let mut jobs = tokio::task::JoinSet::new();
         for (i, project) in projects.into_iter().enumerate() {
             let stamp = project.stamp(trees.get(&project.top).copied().unwrap_or_default());
             let gate = Arc::clone(&gate);
             let script = script.clone();
             let uv_python = uv_python.clone();
+            let secret_names = Arc::clone(&secret_names);
             jobs.spawn(async move {
                 let _permit = gate.acquire().await.map_err(|e| e.to_string());
                 let doc = project
-                    .load(stamp, refresh, &script, uv_python.as_deref())
+                    .load(stamp, refresh, &script, uv_python.as_deref(), &secret_names)
                     .await;
                 (i, project, doc)
             });
@@ -714,6 +719,7 @@ impl Config {
                         .map(|d| inside(root, root.path(), d, true, "discover"))
                         .collect::<Result<_, _>>()?;
                 }
+                "secret_patterns" => {} // read below, with the defaults
                 "skip_dirs" => {
                     config.skip_dirs = strings(value, "skip_dirs")?.into_iter().collect();
                 }
@@ -730,6 +736,8 @@ impl Config {
                 other => return Err(format!("[ext.django]: unknown option `{other}`")),
             }
         }
+        let names = SecretNames::from_option(options.get("secret_patterns"))?;
+        config.secret_names = serde_json::to_string(names.sources()).map_err(|e| e.to_string())?;
         Ok(config)
     }
 }

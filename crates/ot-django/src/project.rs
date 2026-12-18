@@ -128,6 +128,7 @@ impl Project {
         refresh: bool,
         script: &Path,
         uv_python: Option<&str>,
+        secret_names: &str,
     ) -> Result<Arc<Doc>, String> {
         let mut cache = self.cache.lock().await;
         if let Some((cached, doc)) = cache.as_ref()
@@ -142,6 +143,7 @@ impl Project {
             .arg(script)
             .current_dir(&self.path)
             .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("OT_SECRET_NAMES", secret_names)
             .env_remove("VIRTUAL_ENV");
         if let Some(settings) = &self.settings {
             cmd.env("DJANGO_SETTINGS_MODULE", settings);

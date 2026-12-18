@@ -18,6 +18,7 @@ mod page;
 mod root;
 pub mod run;
 mod schema;
+mod secret;
 
 pub use args::OneOrMany;
 pub use config::Config;
@@ -34,3 +35,4 @@ pub use gateway::{DuplicateTool, Gateway, WRITE_SUFFIX, is_read_only};
 pub use page::{Page, PageArgs, Window, max_bytes};
 pub use root::Root;
 pub use schema::{compact_object_schema, compact_schema};
+pub use secret::{SECRET_WORDS, SecretNames};

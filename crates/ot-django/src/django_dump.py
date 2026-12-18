@@ -13,7 +13,10 @@ import sys
 import traceback
 
 MARK = "<<<CODEMODE-TOOLS-DJANGO>>>"
-SECRET = re.compile(r"PASS|SECRET|TOKEN|KEY|CREDENTIAL|PRIVATE|SALT|SIGNING|DSN", re.IGNORECASE)
+# Secret-name regexes from ot (its shared list plus the project's `secret_patterns`). Without them
+# every setting with a value is masked: failing closed beats a second copy of the list.
+SECRET_NAMES = json.loads(os.environ.get("OT_SECRET_NAMES") or '[""]')
+SECRET = re.compile("|".join(f"(?:{p})" for p in SECRET_NAMES), re.IGNORECASE)
 # URL userinfo: `user:pw@` (user may be empty: `redis://:pw@host`) or a lone `token@`. The
 # password runs to the last `@` before whitespace or a quote (over-masks rather than leaks).
 URL_USERINFO = re.compile(r"""([a-z][a-z0-9+.-]*://)(?:([^:/?#@\s"']*):[^\s"']*|[^:/?#@\s"']+)@""",

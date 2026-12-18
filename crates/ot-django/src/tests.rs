@@ -526,11 +526,19 @@ print(json.dumps({
   "secret": m.safe_repr("SECRET_KEY", "FAKE"),
   "empty": m.safe_repr("API_TOKEN", ""),
   "plain": m.safe_repr("TIME_ZONE", "UTC"),
+  "pt": {k: m.safe_repr(k, "FAKE") for k in ("CONVERSAS_HELPDESK_SEGREDO", "SENHA_BANCO", "CHAVE_API", "senha_pwd")},
+  "custom": m.safe_repr("SLACK_HOOK", "FAKE"),
+  "nested_pt": m.safe_repr("INTEGRACOES", {"erp": {"senha": "FAKE", "usuario": "u"}}),
 }))
 "#;
+    let names = SecretNames::new(&["*_HOOK"]).unwrap();
     let Ok(out) = std::process::Command::new("python3")
         .args(["-I", "-c", code])
         .arg(&script)
+        .env(
+            "OT_SECRET_NAMES",
+            serde_json::to_string(names.sources()).unwrap(),
+        )
         .output()
     else {
         eprintln!("python3 not found: skipped");
@@ -556,4 +564,28 @@ print(json.dumps({
         (Some("***"), Some(""))
     );
     assert_eq!(v["plain"], "UTC");
+    assert_eq!(v["nested_pt"]["erp"]["usuario"], "u");
+    let fail_closed = std::process::Command::new("python3")
+        .args(["-I", "-c", code])
+        .arg(&script)
+        .env_remove("OT_SECRET_NAMES")
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&fail_closed.stdout).unwrap();
+    assert_eq!(v["plain"], "***", "without ot's list every value is masked");
+}
+
+#[test]
+fn secret_patterns_option() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = Root::new(tmp.path()).unwrap();
+    let opts: Options = "secret_patterns = [\"*_HOOK\", \"^ERP_\"]".parse().unwrap();
+    let django = Django::new(root.clone(), &opts).unwrap();
+    let names: Vec<String> = serde_json::from_str(&django.config.secret_names).unwrap();
+    assert_eq!(names[names.len() - 2..], ["^.*_HOOK$", "^ERP_"]);
+    assert!(names.iter().any(|n| n == "SEGREDO"));
+    for bad in ["secret_patterns = \"x\"", "secret_patterns = [\"(\"]"] {
+        let opts: Options = bad.parse().unwrap();
+        assert!(Django::new(root.clone(), &opts).is_err(), "{bad}");
+    }
 }
