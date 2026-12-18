@@ -572,13 +572,11 @@ fn expand_path(dir: &Path, value: &str) -> PathBuf {
     s.push_str(rest);
     if let Some(tail) = s
         .strip_prefix("~/")
+        .or_else(|| s.strip_prefix("~\\").filter(|_| cfg!(windows)))
         .or(if s == "~" { Some("") } else { None })
-        && let Some(home) = std::env::var_os("HOME")
+        && let Some(home) = ot_core::sys::home_dir()
     {
-        s = PathBuf::from(home)
-            .join(tail)
-            .to_string_lossy()
-            .into_owned();
+        s = home.join(tail).to_string_lossy().into_owned();
     }
     let p = PathBuf::from(s);
     if p.is_absolute() { p } else { dir.join(p) }
@@ -630,8 +628,7 @@ pub fn resolve_secret(spec: &str, origin: &Origin) -> Result<Option<String>, Str
             .map(|s| Some(s.trim().to_owned()))
             .map_err(|e| format!("secret file {rest}: {}", e.kind())),
         _ => {
-            let out = std::process::Command::new("/bin/sh")
-                .args(["-c", rest])
+            let out = shell(rest)
                 .stdin(std::process::Stdio::null())
                 .output()
                 .map_err(|e| format!("secret command: {e}"))?;
@@ -644,12 +641,38 @@ pub fn resolve_secret(spec: &str, origin: &Origin) -> Result<Option<String>, Str
     }
 }
 
+/// `/bin/sh -c script`; on Windows `cmd.exe /D /S /C "script"`, the script passed verbatim.
+fn shell(script: &str) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let comspec = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+        let mut cmd = std::process::Command::new(comspec);
+        cmd.args(["/D", "/S", "/C"])
+            .raw_arg(format!("\"{script}\""))
+            .creation_flags(ot_core::sys::CREATE_NO_WINDOW);
+        cmd
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", script]);
+        cmd
+    }
+}
+
 fn keychain_get(reference: &str) -> Result<String, String> {
     let (service, account) = match reference.rsplit_once('/') {
         Some((s, a)) if !s.is_empty() => (s, a),
         Some((_, a)) => (KEYCHAIN_SERVICE, a),
         None => (KEYCHAIN_SERVICE, reference),
     };
+    if cfg!(windows) {
+        return Err(format!(
+            "secret {service}/{account}: `keychain:` is not supported on Windows; use `env:`, \
+             `file:` or `cmd:`"
+        ));
+    }
     let out = if cfg!(target_os = "macos") {
         std::process::Command::new("/usr/bin/security")
             .args(["find-generic-password", "-s", service, "-a", account, "-w"])
@@ -864,6 +887,7 @@ mod tests {
         assert!(load(&[(&l, &o)]).unwrap_err().contains("unknown"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn paths_expand_home_and_vars_in_trusted_files() {
         let home = std::env::var("HOME").unwrap();
@@ -941,10 +965,9 @@ mod tests {
         );
         assert!(err("abs").contains("inside its own directory"));
         assert!(err("var").contains("inside its own directory"));
-        assert!(
-            !err("var").contains(&std::env::var("HOME").unwrap()),
-            "not expanded"
-        );
+        if let Ok(home) = std::env::var("HOME") {
+            assert!(!err("var").contains(&home), "not expanded");
+        }
         assert!(err("env").contains("inside its own directory"));
         assert!(conns["ok"].is_ok());
         let (_, conns) = load_layers(&[layer(
@@ -1012,6 +1035,8 @@ mod tests {
             err.contains("trust = [...]") && err.contains("~/.config/ot/config.toml"),
             "{err}"
         );
-        assert!(!err.contains(&std::env::var("HOME").unwrap()), "{err}");
+        if let Ok(home) = std::env::var("HOME") {
+            assert!(!err.contains(&home), "{err}");
+        }
     }
 }

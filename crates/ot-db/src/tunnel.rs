@@ -4,7 +4,8 @@
 //! start, and the process's own start time from `ps` so a reused pid is never mistaken for it),
 //! `.lock` (one opener at a time across `ot` processes) and `.log` (its output). A tunnel whose
 //! port answers is reused whoever opened it; only a process this tool started is ever signalled.
-//! `ps` and `kill` are run by absolute path, never looked up in `PATH`.
+//! `ps` and `kill` (on Windows PowerShell's `Get-Process` and `taskkill`) are run by absolute
+//! path, never looked up in `PATH`.
 
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
@@ -18,10 +19,7 @@ use crate::conn::{Conn, Tunnel};
 
 #[must_use]
 pub fn state_dir() -> PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+    ot_core::sys::state_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("ot")
 }
@@ -37,24 +35,48 @@ pub fn port_up(port: u16) -> bool {
 }
 
 /// A system tool by absolute path (`PATH` may come from the project).
-fn system(name: &str) -> Option<&'static str> {
+#[cfg(unix)]
+fn system(name: &str) -> Option<PathBuf> {
     let candidates: &[&'static str] = match name {
         "ps" => &["/bin/ps", "/usr/bin/ps"],
         _ => &["/bin/kill", "/usr/bin/kill"],
     };
-    candidates
-        .iter()
-        .copied()
-        .find(|p| std::path::Path::new(p).is_file())
+    candidates.iter().map(PathBuf::from).find(|p| p.is_file())
 }
 
-/// When process `pid` started, as `ps` prints it; `None` when there is no such process.
+/// A system tool by absolute path under `%SystemRoot%\System32`.
+#[cfg(windows)]
+fn system(name: &str) -> Option<PathBuf> {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let rel = match name {
+        "ps" => r"System32\WindowsPowerShell\v1.0\powershell.exe",
+        _ => r"System32\taskkill.exe",
+    };
+    Some(PathBuf::from(root).join(rel)).filter(|p| p.is_file())
+}
+
+/// When process `pid` started, as `ps` (on Windows `Get-Process`) prints it; `None` when there
+/// is no such process.
 fn start_time(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
     }
-    let out = Command::new(system("ps")?)
-        .args(["-o", "lstart=", "-p", &pid.to_string()])
+    let mut cmd = Command::new(system("ps")?);
+    #[cfg(unix)]
+    cmd.args(["-o", "lstart=", "-p", &pid.to_string()]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!("(Get-Process -Id {pid}).StartTime.ToUniversalTime().ToString('o')"),
+        ])
+        .creation_flags(ot_core::sys::CREATE_NO_WINDOW);
+    }
+    let out = cmd
+        .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .ok()?;
@@ -64,10 +86,16 @@ fn start_time(pid: u32) -> Option<String> {
 
 fn terminate(pid: u32) {
     if let Some(kill) = system("kill") {
-        let _ = Command::new(kill)
-            .args(["-TERM", &pid.to_string()])
-            .stderr(Stdio::null())
-            .status();
+        let mut cmd = Command::new(kill);
+        #[cfg(unix)]
+        cmd.args(["-TERM", &pid.to_string()]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
+                .creation_flags(ot_core::sys::CREATE_NO_WINDOW);
+        }
+        let _ = cmd.stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
 }
 
@@ -220,13 +248,24 @@ pub fn ensure(c: &Conn) -> Result<(), String> {
     let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
     let err = log.try_clone().map_err(|e| e.to_string())?;
     let mut child = {
-        use std::os::unix::process::CommandExt;
-        Command::new(&cmd[0])
+        let mut command = ot_core::sys::std_command(&cmd[0]);
+        command
             .args(&cmd[1..])
             .stdin(Stdio::null())
             .stdout(log)
-            .stderr(err)
-            .process_group(0)
+            .stderr(err);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // CREATE_NEW_PROCESS_GROUP: a Ctrl+C in the client's console does not reach it.
+            command.creation_flags(ot_core::sys::CREATE_NO_WINDOW | 0x0000_0200);
+        }
+        command
             .spawn()
             .map_err(|e| format!("tunnel {}: {}: {e}", c.name, cmd[0]))?
     };
@@ -272,12 +311,17 @@ pub fn ensure(c: &Conn) -> Result<(), String> {
     ))
 }
 
+/// The directory and its parents; on Unix, readable only by the user (on Windows the profile's
+/// own permissions apply).
 pub(crate) fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
 }
 
 /// Stops the tunnel process this tool started, if it is still running.
@@ -316,7 +360,7 @@ mod tests {
         };
         assert!(!stale.is_ours());
         let reused = State {
-            process_start: "Thu Jan  1 00:00:00 1970".into(),
+            process_start: "Thu Jan  1 00:00:00 1970 (another)".into(),
             ..ours
         };
         assert!(!reused.is_ours(), "same pid, another process");
