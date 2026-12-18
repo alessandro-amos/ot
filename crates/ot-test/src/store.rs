@@ -50,6 +50,8 @@ pub struct Saved {
     pub ms: u64,
     pub labels: Vec<String>,
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     pub tail: Option<String>,
     pub failures: Vec<SavedFailure>,
 }
@@ -81,7 +83,7 @@ pub fn project_dir(root: &Path) -> PathBuf {
 /// # Errors
 /// The cache cannot be written.
 pub fn save(dir: &Path, saved: &Saved, raw: &str) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| cache_error(dir, &e))?;
     let json = serde_json::to_string(saved).map_err(|e| e.to_string())?;
     write(&dir.join("last.json"), &json)?;
     write(&dir.join("last.log"), raw)
@@ -96,14 +98,22 @@ pub fn load(dir: &Path) -> Result<Option<Saved>, String> {
     match std::fs::read_to_string(&path) {
         Ok(text) => serde_json::from_str(&text)
             .map(Some)
-            .map_err(|e| format!("{}: {e}", path.display())),
+            .map_err(|e| cache_error(&path, &e)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{}: {e}", path.display())),
+        Err(e) => Err(cache_error(&path, &e)),
     }
 }
 
 fn write(path: &Path, text: &str) -> Result<(), String> {
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    std::fs::write(&tmp, text).map_err(|e| cache_error(&tmp, &e))?;
+    std::fs::rename(&tmp, path).map_err(|e| cache_error(path, &e))
+}
+
+/// An error naming only the file inside the cache, not the cache's absolute path.
+fn cache_error(path: &Path, e: &dyn std::fmt::Display) -> String {
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| format!(" {}", n.to_string_lossy()));
+    format!("test cache{name}: {e}")
 }

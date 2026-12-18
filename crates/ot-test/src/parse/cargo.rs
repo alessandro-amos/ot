@@ -31,11 +31,28 @@ pub fn parse(text: &str) -> Option<Parsed> {
     if !seen {
         return None;
     }
-    // Names from `test x ... FAILED` and from the `failures:` list after the blocks (the only
-    // place `-q` prints them).
+    // One test binary's output ends at its `test result:` line; names are unique only inside
+    // one, so each is read alone (two binaries may both fail a `tests::same`).
+    let mut failures: Vec<Found> = Vec::new();
+    let mut start = 0;
+    for (i, line) in lines.iter().enumerate() {
+        if RESULT.is_match(line) {
+            binary_failures(&lines[start..i], &mut failures);
+            start = i + 1;
+        }
+    }
+    Some(Parsed {
+        counts: counts.summed(),
+        failures,
+    })
+}
+
+/// Failures of one binary, from `test x ... FAILED` and from the `failures:` list after the
+/// blocks (the only place `-q` prints them).
+fn binary_failures(lines: &[&str], failures: &mut Vec<Found>) {
     let mut ids: Vec<&str> = Vec::new();
     let mut listing = false;
-    for line in &lines {
+    for line in lines {
         if *line == "failures:" {
             listing = true;
         } else if listing && line.starts_with("    ") && !line.trim().is_empty() {
@@ -47,16 +64,13 @@ pub fn parse(text: &str) -> Option<Parsed> {
             }
         }
     }
-    let mut failures: Vec<Found> = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
     for id in ids {
-        if failures.iter().all(|f| f.id != id) {
-            failures.push(failure(id.to_owned(), &lines));
+        if !seen.contains(&id) {
+            seen.push(id);
+            failures.push(failure(id.to_owned(), lines));
         }
     }
-    Some(Parsed {
-        counts: counts.summed(),
-        failures,
-    })
 }
 
 fn failure(id: String, lines: &[&str]) -> Found {

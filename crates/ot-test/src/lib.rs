@@ -24,8 +24,12 @@
 //! `failfast` adds `--failfast` (django), `-x` (pytest), `--bail=1` (vitest), or drops
 //! `--no-fail-fast` (cargo). Labels go last; for cargo after `--`. `only_failed` turns the last
 //! run's failures into labels (django `mod.Class.test`, pytest node ids, vitest files and one
-//! `-t` pattern, cargo names with `--exact`). `changed` runs the suite's `changed` argv (exit 0 or
-//! 3) and uses the labels it prints, one per line or space-separated.
+//! `-t` pattern, cargo names with `--exact`). `changed` runs the suite's `changed` argv and uses
+//! the labels it prints, one per line or space-separated. Exit 0 means the labels cover the
+//! change. Exit 3 means the narrowing is unsafe (the labels are partial and the whole suite is
+//! left to CI), with the reason on stderr: with no labels the call fails with that reason (not
+//! `no_tests`); with labels they run and the result carries the reason as `warning`. Any other
+//! exit is an error. The reason is cut and has the root's path removed.
 //!
 //! Each run is saved per project and suite (see [`store`]), so `last` and `failure` answer
 //! without running anything. Output goes through one pipe (stdout and stderr in order), colors
@@ -163,6 +167,9 @@ pub struct RunResult {
     pub labels: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// The `changed` command said its labels are partial (exit 3): why, from its stderr
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     /// Last output lines, when the output could not be read as test results
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tail: Option<String>,
@@ -287,13 +294,24 @@ impl Tests {
             return Err("pass only one of labels, changed, only_failed".into());
         }
         let dir = self.cache.join(&suite.name);
+        // Before reading the last run or running `changed`: a run in progress rewrites both.
+        let _one_at_a_time = self.locks[&suite.name].lock().await;
         let mut exact = false;
+        let mut warning = None;
         let labels = if let Some(labels) = args.labels {
             let labels = labels.into_vec();
             labels.iter().try_for_each(|l| check_label(l))?;
             labels
         } else if args.changed == Some(true) {
-            let labels = self.changed_labels(suite).await?;
+            let (labels, partial) = self.changed_labels(suite).await?;
+            if let Some(reason) = partial {
+                if labels.is_empty() {
+                    return Err(format!(
+                        "`changed` could not narrow the tests safely (exit 3): {reason}"
+                    ));
+                }
+                warning = Some(format!("`changed` labels are partial (exit 3): {reason}"));
+            }
             if labels.is_empty() {
                 return Ok(empty(
                     suite,
@@ -319,8 +337,7 @@ impl Tests {
             return Err(format!("refused label `{bad}`"));
         }
 
-        let _one_at_a_time = self.locks[&suite.name].lock().await;
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("test cache: {e}"))?;
         let report = dir.join("report.json");
         let _ = std::fs::remove_file(&report);
         let mut program = suite.command.clone();
@@ -353,6 +370,7 @@ impl Tests {
         let mut saved = self.interpret(suite, out, report.as_deref(), timeout);
         saved.ms = ms;
         saved.labels = labels;
+        saved.warning = warning;
         store::save(&dir, &saved, &raw)?;
         Ok(summary(&saved, shown))
     }
@@ -426,15 +444,26 @@ impl Tests {
             .ok_or_else(|| format!("suite `{}` has no saved run yet; see run", suite.name))
     }
 
-    async fn changed_labels(&self, suite: &Suite) -> Result<Vec<String>, String> {
+    /// The labels `changed` printed, and its reason when it said they are partial (exit 3).
+    async fn changed_labels(&self, suite: &Suite) -> Result<(Vec<String>, Option<String>), String> {
         let argv = suite
             .changed
             .as_ref()
             .ok_or_else(|| format!("suite `{}` has no `changed` command", suite.name))?;
         let out = run::run(command(suite, argv, self.root.path()), CHANGED).await?;
-        if !matches!(out.status.code(), Some(0 | 3)) {
-            return Err(format!("`changed` failed: {}", out.failure()));
-        }
+        let partial = match out.status.code() {
+            Some(0) => None,
+            Some(3) => Some(match out.stderr.trim() {
+                "" => "no reason given".to_owned(),
+                why => cut(&self.relative(why), MESSAGE_CHARS),
+            }),
+            _ => {
+                return Err(format!(
+                    "`changed` failed: {}",
+                    cut(&self.relative(&out.failure()), MESSAGE_CHARS)
+                ));
+            }
+        };
         let mut labels: Vec<String> = Vec::new();
         for label in out.stdout.split_whitespace() {
             check_label(label).map_err(|e| format!("`changed` printed a bad {e}"))?;
@@ -442,7 +471,7 @@ impl Tests {
                 labels.push(label.to_owned());
             }
         }
-        Ok(labels)
+        Ok((labels, partial))
     }
 
     /// Reads a finished (or failed) run into what is saved.
@@ -461,6 +490,7 @@ impl Tests {
             ms: 0,
             labels: Vec::new(),
             message: None,
+            warning: None,
             tail: None,
             failures: Vec::new(),
         };
@@ -599,6 +629,7 @@ fn empty(suite: &Suite, message: &str) -> RunResult {
         run_id: String::new(),
         labels: Vec::new(),
         message: Some(message.to_owned()),
+        warning: None,
         tail: None,
     }
 }
@@ -618,6 +649,7 @@ fn summary(saved: &Saved, max: usize) -> RunResult {
         run_id: saved.run_id.clone(),
         labels: saved.labels.clone(),
         message: saved.message.clone(),
+        warning: saved.warning.clone(),
         tail: saved.tail.clone(),
     }
 }

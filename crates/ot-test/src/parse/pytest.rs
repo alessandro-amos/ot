@@ -14,8 +14,6 @@ static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
 static PAIR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+) ([a-z]+)").unwrap());
 static SECTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^=+ (.+?) =+$").unwrap());
 static BLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^_{2,} (.+?) _{2,}$").unwrap());
-static SHORT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(FAILED|ERROR) (.+?)(?: - (.*))?$").unwrap());
 static LOCATION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([^\s:][^:]*\.py):(\d+): ").unwrap());
 
@@ -55,12 +53,8 @@ pub fn parse(text: &str) -> Option<Parsed> {
             continue;
         }
         if in_short {
-            if let Some(c) = SHORT.captures(line) {
-                short.push((
-                    c.get(1).map_or("", |m| m.as_str()) == "ERROR",
-                    c.get(2).map_or("", |m| m.as_str()),
-                    c.get(3).map_or("", |m| m.as_str()),
-                ));
+            if let Some(entry) = short_line(line) {
+                short.push(entry);
             }
         } else if in_section {
             if let Some(c) = BLOCK.captures(line) {
@@ -83,11 +77,27 @@ pub fn parse(text: &str) -> Option<Parsed> {
             })
             .collect()
     } else {
+        // Each block goes to one entry; tests with the same name in different files are told
+        // apart by the files the block's traceback goes through.
+        let mut used = vec![false; blocks.len()];
         short
             .iter()
             .map(|&(error, id, msg)| {
-                let block = blocks.iter().find(|b| same_test(b.title, id));
-                found(id.to_owned(), error, block, msg)
+                let candidates = || {
+                    blocks
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, b)| !used[*i] && same_test(b.title, id))
+                };
+                let file = id.split("::").next().unwrap_or(id);
+                let pick = candidates()
+                    .find(|(_, b)| mentions_file(b, file))
+                    .or_else(|| candidates().next())
+                    .map(|(i, _)| i);
+                if let Some(i) = pick {
+                    used[i] = true;
+                }
+                found(id.to_owned(), error, pick.map(|i| &blocks[i]), msg)
             })
             .collect()
     };
@@ -124,6 +134,38 @@ fn found(id: String, error: bool, block: Option<&Block>, short_message: &str) ->
         detail,
         module: false,
     }
+}
+
+/// `FAILED id - message` / `ERROR id`: the id ends at the first ` - ` outside `[...]` (a
+/// parameter may hold ` - ` itself).
+fn short_line(line: &str) -> Option<(bool, &str, &str)> {
+    let (error, rest) = if let Some(r) = line.strip_prefix("FAILED ") {
+        (false, r)
+    } else {
+        (true, line.strip_prefix("ERROR ")?)
+    };
+    let mut depth = 0usize;
+    for (i, c) in rest.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            ' ' if depth == 0 && rest[i..].starts_with(" - ") => {
+                return Some((error, &rest[..i], &rest[i + 3..]));
+            }
+            _ => {}
+        }
+    }
+    Some((error, rest.trim_end(), ""))
+}
+
+/// Whether a block's traceback has a location in `file` (paths as pytest prints them, relative
+/// to its rootdir like node ids, or absolute).
+fn mentions_file(block: &Block, file: &str) -> bool {
+    block.lines.iter().any(|l| {
+        LOCATION
+            .captures(l)
+            .is_some_and(|c| c[1] == *file || c[1].ends_with(&format!("/{file}")))
+    })
 }
 
 /// A block title without the `ERROR at setup of` / `ERROR collecting` prefix.

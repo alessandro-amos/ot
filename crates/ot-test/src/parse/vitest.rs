@@ -19,18 +19,26 @@ static FRAME: LazyLock<Regex> = LazyLock::new(|| {
 #[must_use]
 pub fn parse(text: &str, dir: &Path) -> Option<Parsed> {
     let report: Value = serde_json::from_str(text.trim()).ok().or_else(|| {
-        // Tolerate lines printed before the report.
+        // Tolerate lines printed before and after the report.
         let start = text.find("{\"num")?;
-        serde_json::from_str(text[start..].trim()).ok()
+        serde_json::Deserializer::from_str(&text[start..])
+            .into_iter::<Value>()
+            .next()?
+            .ok()
     })?;
+    // vitest names files by their real path; `dir` may go through a symlink.
+    let real_dir = dir.canonicalize().ok();
     let files = report.get("testResults")?.as_array()?;
     let mut counts = Counts::default();
     let mut failures = Vec::new();
     for file in files {
         let name = file.get("name").and_then(Value::as_str).unwrap_or("");
-        let rel = Path::new(name)
+        let path = Path::new(name);
+        let rel = path
             .strip_prefix(dir)
-            .map_or_else(|_| name.to_owned(), |p| p.to_string_lossy().into_owned());
+            .ok()
+            .or_else(|| path.strip_prefix(real_dir.as_deref()?).ok())
+            .map_or_else(|| name.to_owned(), |p| p.to_string_lossy().into_owned());
         let tests = file
             .get("assertionResults")
             .and_then(Value::as_array)

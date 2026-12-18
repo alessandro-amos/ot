@@ -284,6 +284,107 @@ fn labels_are_checked() {
     for bad in ["", "-k", "--settings=x", "a b", "a\nb", "a\u{0}"] {
         assert!(check_label(bad).is_err(), "{bad:?}");
     }
+    for good in ["t::name", "a..b/c", "tests/t.py::test[..]"] {
+        assert!(check_label(good).is_ok(), "{good}");
+    }
+    for bad in [
+        "/etc/passwd",
+        "\\server\\x",
+        "C:",
+        "C:x",
+        "c:\\x",
+        "..",
+        "../x",
+        "a/../b",
+        "a\\..\\b",
+        "a/..",
+    ] {
+        assert!(check_label(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn pytest_same_name_in_two_files_and_dashes_in_params() {
+    let text = "\
+=================================== FAILURES ===================================
+____________________________________ test_x ____________________________________
+
+    def test_x():
+>       assert 0
+E       assert 0
+
+tests/b/test_m.py:2: AssertionError
+____________________________________ test_x ____________________________________
+
+    def test_x():
+>       assert 1 == 2
+E       assert 1 == 2
+
+tests/a/test_m.py:5: AssertionError
+________________________________ test_p[a - b] _________________________________
+
+>   raise ValueError('bad')
+E   ValueError: bad
+
+tests/a/test_m.py:9: ValueError
+=========================== short test summary info ============================
+FAILED tests/a/test_m.py::test_x - assert 1 == 2
+FAILED tests/b/test_m.py::test_x - assert 0
+FAILED tests/a/test_m.py::test_p[a - b] - ValueError: bad
+============================== 3 failed in 0.05s ===============================
+";
+    let p = parse::pytest::parse(text).unwrap();
+    assert_eq!(
+        ids(&p),
+        [
+            "tests/a/test_m.py::test_x",
+            "tests/b/test_m.py::test_x",
+            "tests/a/test_m.py::test_p[a - b]"
+        ]
+    );
+    let msgs: Vec<&str> = p.failures.iter().map(|f| f.message.as_str()).collect();
+    assert_eq!(msgs, ["assert 1 == 2", "assert 0", "ValueError: bad"]);
+    assert_eq!(p.failures[0].frames, [("tests/a/test_m.py".to_owned(), 5)]);
+    assert_eq!(p.failures[1].frames, [("tests/b/test_m.py".to_owned(), 2)]);
+    assert_eq!(p.failures[2].frames, [("tests/a/test_m.py".to_owned(), 9)]);
+}
+
+#[test]
+fn cargo_same_name_in_two_binaries() {
+    let one = |file: &str, line: u32| {
+        format!(
+            "running 1 test\ntest tests::same ... FAILED\n\nfailures:\n\n---- tests::same stdout \
+             ----\n\nthread 'tests::same' panicked at {file}:{line}:5:\nboom in {file}\n\n\n\
+             failures:\n    tests::same\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 \
+             measured; 0 filtered out; finished in 0.00s\n\n"
+        )
+    };
+    let text = format!("{}{}", one("src/lib.rs", 3), one("tests/it.rs", 7));
+    let p = parse::cargo::parse(&text).unwrap();
+    assert_eq!(p.counts.failed, 2);
+    assert_eq!(ids(&p), ["tests::same", "tests::same"]);
+    assert_eq!(p.failures[0].frames, [("src/lib.rs".to_owned(), 3)]);
+    assert_eq!(p.failures[1].frames, [("tests/it.rs".to_owned(), 7)]);
+    assert_eq!(p.failures[1].message, "boom in tests/it.rs");
+}
+
+#[test]
+fn vitest_text_after_the_report_and_symlinked_dir() {
+    let noisy = format!(
+        "before\n{}\nafter {{ not json }}\n",
+        fixture("vitest.json")
+    );
+    let p = parse::vitest::parse(&noisy, Path::new("/home/dev/web")).unwrap();
+    assert_eq!(p.failures[0].id, "src/a.test.js > math > fails");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let real = tmp.path().canonicalize().unwrap().join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let report = fixture("vitest.json").replace("/home/dev/web", &real.display().to_string());
+    let p = parse::vitest::parse(&report, &link).unwrap();
+    assert_eq!(p.failures[0].id, "src/a.test.js > math > fails");
 }
 
 #[test]
@@ -573,6 +674,57 @@ fn bad_run_args_are_refused() {
     ] {
         assert!(run(bad).is_err());
     }
+}
+
+#[test]
+fn changed_exit_3_is_not_silent() {
+    let p = project();
+    let suite = |changed: &str| {
+        FAKE_DJANGO.replace(
+            r#"changed = ["sh", "-c", "echo app.tests.T.test_a app.tests.U"]"#,
+            &format!(r#"changed = ["sh", "-c", "{changed}"]"#),
+        )
+    };
+    let changed = |t: &Tests| {
+        block_on(t.run_suite(RunArgs {
+            suite: Some("api".into()),
+            changed: Some(true),
+            ..RunArgs::default()
+        }))
+    };
+    let why = "echo \\\"unmapped file $PWD/lib/x.py\\\" >&2; exit 3";
+    let t = tests(&p, &suite(why)).unwrap();
+    let err = changed(&t).unwrap_err();
+    assert!(err.contains("exit 3") && err.contains("unmapped file lib/x.py"), "{err}");
+    assert!(!err.contains(&p.root.display().to_string()), "{err}");
+
+    let t = tests(&p, &suite(&format!("echo app.tests.T; {why}"))).unwrap();
+    let r = changed(&t).unwrap();
+    assert_eq!(r.labels, ["app.tests.T"]);
+    let warning = r.warning.clone().unwrap();
+    assert!(warning.contains("unmapped file lib/x.py"), "{warning}");
+    assert_eq!(t.last_run(LastArgs::default().with_suite("api")).unwrap(), r);
+
+    let t = tests(&p, &suite("exit 3")).unwrap();
+    assert!(changed(&t).unwrap_err().contains("no reason given"));
+    let t = tests(&p, &suite("true")).unwrap();
+    let r = changed(&t).unwrap();
+    assert_eq!((r.status, r.warning), (Status::NoTests, None));
+}
+
+#[test]
+fn cache_errors_hide_the_cache_path() {
+    let p = project();
+    std::fs::create_dir_all(p.cache.parent().unwrap()).unwrap();
+    std::fs::write(&p.cache, "a file, not a directory").unwrap();
+    let t = tests(&p, FAKE_DJANGO).unwrap();
+    let err = block_on(t.run_suite(RunArgs {
+        suite: Some("api".into()),
+        ..RunArgs::default()
+    }))
+    .unwrap_err();
+    assert!(err.starts_with("test cache"), "{err}");
+    assert!(!err.contains(&p.cache.display().to_string()), "{err}");
 }
 
 #[test]

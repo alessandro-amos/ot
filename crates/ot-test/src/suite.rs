@@ -131,7 +131,8 @@ impl Runner {
 /// A label from the agent or a `changed` command: a test path or name, never a flag.
 ///
 /// # Errors
-/// Empty, starts with `-`, or has whitespace or control characters.
+/// Empty, starts with `-`, has whitespace or control characters, is an absolute path (`/x`,
+/// `C:x`) or has a `..` component.
 pub fn check_label(label: &str) -> Result<(), String> {
     if label.is_empty() || label.len() > 500 {
         return Err("labels must have 1 to 500 characters".into());
@@ -145,6 +146,20 @@ pub fn check_label(label: &str) -> Result<(), String> {
         return Err(format!(
             "label `{label}` has whitespace or control characters"
         ));
+    }
+    let bytes = label.as_bytes();
+    // `C:` but not a one-letter Rust module (`t::name`).
+    let drive = bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes.get(2) != Some(&b':');
+    if label.starts_with(['/', '\\']) || drive {
+        return Err(format!(
+            "label `{label}` is an absolute path; use one relative to the suite"
+        ));
+    }
+    if label.split(['/', '\\']).any(|c| c == "..") {
+        return Err(format!("label `{label}` leaves the suite with `..`"));
     }
     Ok(())
 }
