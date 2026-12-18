@@ -106,12 +106,12 @@ impl Scope {
             .follow_links(self.follow.unwrap_or(false))
             .max_depth(self.max_depth)
             .filter_entry(move |e| {
-                if e.file_name() == ".git" {
+                if ot_core::sys::is_git_dir(e.file_name()) {
                     return false;
                 }
                 let leaves = e.path_is_symlink()
                     && !ot_core::sys::canonicalize(e.path())
-                        .is_ok_and(|p| p.starts_with(&root_path));
+                        .is_ok_and(|p| ot_core::sys::under_root(&p, &root_path));
                 if leaves {
                     escaped_in
                         .lock()
@@ -195,12 +195,11 @@ impl Scope {
         let shown = self.path.as_deref().unwrap_or(".");
         let base =
             ot_core::sys::canonicalize(&joined).map_err(|_| format!("no such path: {shown}"))?;
-        let rel = base
-            .strip_prefix(root.path())
-            .map_err(|_| format!("path outside the project: {shown}"))?;
+        let rel = ot_core::sys::strip_root(&base, root.path())
+            .ok_or_else(|| format!("path outside the project: {shown}"))?;
         if rel
             .components()
-            .any(|c| c == Component::Normal(".git".as_ref()))
+            .any(|c| matches!(c, Component::Normal(n) if ot_core::sys::is_git_dir(n)))
         {
             return Err(format!("path inside .git: {shown}"));
         }
@@ -220,7 +219,7 @@ impl Scope {
 }
 
 fn inside(root: &Root, path: &Path) -> bool {
-    ot_core::sys::canonicalize(path).is_ok_and(|p| p.starts_with(root.path()))
+    ot_core::sys::canonicalize(path).is_ok_and(|p| ot_core::sys::under_root(&p, root.path()))
 }
 
 fn dir_selected(overrides: &Override, dir: &Path) -> bool {
