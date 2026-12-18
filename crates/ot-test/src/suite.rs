@@ -158,8 +158,35 @@ pub fn check_label(label: &str) -> Result<(), String> {
             "label `{label}` is an absolute path; use one relative to the suite"
         ));
     }
-    if label.split(['/', '\\']).any(|c| c == "..") {
+    // `..::test` and `../x::t` name a path before the `::`.
+    if label
+        .split(['/', '\\'])
+        .flat_map(|c| c.split("::"))
+        .any(|c| c == "..")
+    {
         return Err(format!("label `{label}` leaves the suite with `..`"));
+    }
+    Ok(())
+}
+
+/// Labels for a program that runs through `cmd.exe` (a `.cmd`/`.bat` file, such as npm's
+/// `vitest.cmd` shim on Windows): `%` and `"` cannot pass it intact, so such a label (a vitest
+/// `-t` pattern built from test names, typically) is refused with a way out instead of the
+/// spawn failing.
+///
+/// # Errors
+/// A label with `%` or `"` for a batch file.
+pub fn check_batch_labels(program: &Path, labels: &[String]) -> Result<(), String> {
+    let batch = program
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    if let Some(bad) = labels.iter().find(|l| batch && l.contains(['%', '"'])) {
+        let name = program.file_name().unwrap_or_default().to_string_lossy();
+        return Err(format!(
+            "label `{bad}` has `%` or `\"`, which cannot pass through {name} (run by cmd.exe); \
+             rerun the failed files with `labels` instead, or point `command` at the runner's \
+             own executable (e.g. `node node_modules/vitest/vitest.mjs`)"
+        ));
     }
     Ok(())
 }

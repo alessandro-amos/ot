@@ -298,14 +298,15 @@ fn labels_are_checked() {
         "a/../b",
         "a\\..\\b",
         "a/..",
+        "..::test",
+        "../x::t",
+        "a\\..::t",
     ] {
         assert!(check_label(bad).is_err(), "{bad:?}");
     }
 }
 
-#[test]
-fn pytest_same_name_in_two_files_and_dashes_in_params() {
-    let text = "\
+const PYTEST_SAME_NAME: &str = "\
 =================================== FAILURES ===================================
 ____________________________________ test_x ____________________________________
 
@@ -333,6 +334,10 @@ FAILED tests/b/test_m.py::test_x - assert 0
 FAILED tests/a/test_m.py::test_p[a - b] - ValueError: bad
 ============================== 3 failed in 0.05s ===============================
 ";
+
+#[test]
+fn pytest_same_name_in_two_files_and_dashes_in_params() {
+    let text = PYTEST_SAME_NAME;
     let p = parse::pytest::parse(text).unwrap();
     assert_eq!(
         ids(&p),
@@ -819,4 +824,147 @@ impl LastArgs {
         self.suite = Some(s.into());
         self
     }
+}
+
+/// Windows runners end lines with `\r\n`: every parser reads such output as it reads `\n`.
+#[test]
+fn crlf_output_parses_the_same() {
+    let crlf = |t: &str| t.replace('\n', "\r\n");
+    for name in ["django.txt", "django_parallel.txt"] {
+        let t = fixture(name);
+        assert_eq!(
+            parse::django::parse(&crlf(&t)),
+            parse::django::parse(&t),
+            "{name}"
+        );
+    }
+    for name in ["pytest.txt", "pytest_collect.txt"] {
+        let t = fixture(name);
+        assert_eq!(
+            parse::pytest::parse(&crlf(&t)),
+            parse::pytest::parse(&t),
+            "{name}"
+        );
+    }
+    let t = fixture("cargo.txt");
+    assert_eq!(parse::cargo::parse(&crlf(&t)), parse::cargo::parse(&t));
+    let dir = Path::new("/home/dev/web");
+    let t = fixture("vitest.json");
+    assert_eq!(
+        parse::vitest::parse(&crlf(&t), dir),
+        parse::vitest::parse(&t, dir)
+    );
+    // the report after console lines (the fallback that searches the text)
+    let noisy = format!("some console line\n{t}\nmore\n");
+    assert_eq!(
+        parse::vitest::parse(&crlf(&noisy), dir),
+        parse::vitest::parse(&t, dir)
+    );
+    for parsed in [
+        parse::django::parse(&crlf(&fixture("django.txt"))),
+        parse::pytest::parse(&crlf(&fixture("pytest.txt"))),
+        parse::cargo::parse(&crlf(&fixture("cargo.txt"))),
+    ] {
+        let p = parsed.unwrap();
+        assert_ne!(p.failures.len(), 0);
+        for f in &p.failures {
+            assert!(!f.id.contains('\r') && !f.message.contains('\r'), "{f:?}");
+            assert!(
+                f.frames.iter().all(|(file, _)| !file.contains('\r')),
+                "{f:?}"
+            );
+        }
+    }
+}
+
+/// Windows paths in tracebacks: drive letters, `\` and `file:///C:/`.
+#[test]
+fn windows_paths_in_frames() {
+    // pytest: locations with a drive and `\`, matched to node ids written with `/`
+    let mut text = String::new();
+    for line in PYTEST_SAME_NAME.lines() {
+        if line.starts_with("tests/") {
+            text.push_str("C:\\p\\");
+            text.push_str(&line.replace('/', "\\"));
+        } else {
+            text.push_str(line);
+        }
+        text.push('\n');
+    }
+    let p = parse::pytest::parse(&text).unwrap();
+    let msgs: Vec<&str> = p.failures.iter().map(|f| f.message.as_str()).collect();
+    assert_eq!(msgs, ["assert 1 == 2", "assert 0", "ValueError: bad"]);
+    assert_eq!(
+        p.failures[0].frames,
+        [(r"C:\p\tests\a\test_m.py".to_owned(), 5)]
+    );
+    assert_eq!(
+        p.failures[1].frames,
+        [(r"C:\p\tests\b\test_m.py".to_owned(), 2)]
+    );
+
+    // cargo: `panicked at C:\...`
+    let text = "running 1 test\ntest t ... FAILED\n\nfailures:\n\n---- t stdout ----\n\n\
+                thread 't' panicked at C:\\w\\src\\lib.rs:3:5:\nboom\n\n\nfailures:\n    t\n\n\
+                test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; \
+                finished in 0.00s\n";
+    let p = parse::cargo::parse(text).unwrap();
+    assert_eq!(p.failures[0].frames, [(r"C:\w\src\lib.rs".to_owned(), 3)]);
+
+    // vitest: `C:\`, `C:/`, `file:///C:/`, node_modules with either separator left out
+    let stack = [
+        "AssertionError: expected 1 to be 2",
+        "    at C:\\w\\node_modules\\vitest\\x.js:1:1",
+        "    at C:/w/node_modules/chai/y.js:2:2",
+        "    at file:///C:/w/src/util.ts:5:1",
+        "    at C:/w/src/b.ts:6:2",
+        "    at f (C:\\w\\src\\a.test.ts:4:9)",
+    ]
+    .join("\n");
+    let report = serde_json::json!({
+        "numTotalTests": 1,
+        "testResults": [{
+            "name": "C:/w/src/a.test.ts",
+            "status": "failed",
+            "assertionResults": [{
+                "title": "t", "status": "failed", "failureMessages": [stack]
+            }]
+        }]
+    });
+    let p = parse::vitest::parse(&report.to_string(), Path::new(r"C:\w")).unwrap();
+    let f = &p.failures[0];
+    let files: Vec<&str> = f.frames.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(
+        files,
+        [
+            r"C:\w\src\a.test.ts",
+            "C:/w/src/b.ts",
+            "C:/w/src/util.ts",
+            "C:/w/node_modules/chai/y.js",
+            r"C:\w\node_modules\vitest\x.js"
+        ]
+    );
+    assert!(!f.detail.contains("node_modules"), "{}", f.detail);
+    assert!(f.detail.contains("a.test.ts:4:9"));
+}
+
+#[test]
+fn batch_files_refuse_percent_and_quotes() {
+    use crate::suite::check_batch_labels;
+    let pattern = vec![
+        "src/a.test.ts".to_owned(),
+        "-t".into(),
+        "^(?:100% done)$".into(),
+    ];
+    let err = check_batch_labels(Path::new(r"C:\n\vitest.CMD"), &pattern).unwrap_err();
+    assert!(
+        err.contains("vitest.CMD") && err.contains("`labels`"),
+        "{err}"
+    );
+    let quoted = vec![r#"say "hi""#.to_owned()];
+    assert!(check_batch_labels(Path::new("x.bat"), &quoted).is_err());
+    assert!(check_batch_labels(Path::new("vitest.exe"), &pattern).is_ok());
+    assert!(check_batch_labels(Path::new("vitest"), &pattern).is_ok());
+    let plain = vec!["-t".to_owned(), "^(?:a b)$".into()];
+    assert!(check_batch_labels(Path::new("vitest.cmd"), &plain).is_ok());
 }

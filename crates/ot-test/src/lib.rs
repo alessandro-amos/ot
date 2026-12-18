@@ -336,6 +336,7 @@ impl Tests {
         {
             return Err(format!("refused label `{bad}`"));
         }
+        suite::check_batch_labels(&ot_core::sys::program(&suite.command[0]), &labels)?;
 
         std::fs::create_dir_all(&dir).map_err(|e| format!("test cache: {e}"))?;
         let report = dir.join("report.json");
