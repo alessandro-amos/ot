@@ -36,7 +36,7 @@ fn rule(line: &str, c: char) -> bool {
 
 #[must_use]
 pub fn parse(text: &str) -> Option<Parsed> {
-    let lines: Vec<&str> = text.lines().collect();
+    let lines = super::lines(text);
     let ran = lines.iter().rposition(|l| RAN.is_match(l))?;
     let total: usize = RAN.captures(lines[ran])?[1].parse().ok()?;
     let mut counts = Counts {

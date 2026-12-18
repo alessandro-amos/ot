@@ -98,6 +98,7 @@ pub fn parse(text: &str, dir: &Path) -> Option<Parsed> {
 fn found(id: String, kind: Kind, text: &str) -> Found {
     let mut frames: Vec<(String, u32)> = text
         .lines()
+        .map(|l| l.trim_end_matches('\r'))
         .filter_map(|l| {
             let c = FRAME.captures(l)?;
             Some((c[1].to_owned(), c[2].parse().ok()?))
@@ -106,6 +107,7 @@ fn found(id: String, kind: Kind, text: &str) -> Found {
     frames.reverse(); // JS stacks list the innermost frame first
     let detail = text
         .lines()
+        .map(|l| l.trim_end_matches('\r'))
         .filter(|l| {
             !(FRAME.is_match(l) && (l.contains("/node_modules/") || l.contains("\\node_modules\\")))
         })
@@ -115,6 +117,7 @@ fn found(id: String, kind: Kind, text: &str) -> Found {
     Found {
         message: text
             .lines()
+            .map(|l| l.trim_end_matches('\r'))
             .find(|l| !l.trim().is_empty())
             .unwrap_or("")
             .trim()

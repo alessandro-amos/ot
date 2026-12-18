@@ -829,7 +829,8 @@ impl LastArgs {
 /// Windows runners end lines with `\r\n`: every parser reads such output as it reads `\n`.
 #[test]
 fn crlf_output_parses_the_same() {
-    let crlf = |t: &str| t.replace('\n', "\r\n");
+    // Fixtures may already be checked out with CRLF (git on Windows): start from LF.
+    let crlf = |t: &str| t.replace("\r\n", "\n").replace('\n', "\r\n");
     for name in ["django.txt", "django_parallel.txt"] {
         let t = fixture(name);
         assert_eq!(
@@ -848,6 +849,9 @@ fn crlf_output_parses_the_same() {
     }
     let t = fixture("cargo.txt");
     assert_eq!(parse::cargo::parse(&crlf(&t)), parse::cargo::parse(&t));
+    // `\r\r\n`: text-mode output relayed through another text-mode stream
+    let doubled = crlf(&t).replace("\r\n", "\r\r\n");
+    assert_eq!(parse::cargo::parse(&doubled), parse::cargo::parse(&t));
     let dir = Path::new("/home/dev/web");
     let t = fixture("vitest.json");
     assert_eq!(

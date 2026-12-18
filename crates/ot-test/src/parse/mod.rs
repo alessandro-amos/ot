@@ -67,6 +67,12 @@ static PY_FRAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"^\s*File "([^"]+)", line (\d+)"#).unwrap());
 
 /// `text` without terminal color codes.
+/// Lines without their end, `\n`, `\r\n` or `\r\r\n` (Windows text-mode output written
+/// through another text-mode stream).
+fn lines(text: &str) -> Vec<&str> {
+    text.lines().map(|l| l.trim_end_matches('\r')).collect()
+}
+
 #[must_use]
 pub fn strip_ansi(text: &str) -> Cow<'_, str> {
     ANSI.replace_all(text, "")

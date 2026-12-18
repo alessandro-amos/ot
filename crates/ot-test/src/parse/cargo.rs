@@ -21,7 +21,7 @@ static PANIC: LazyLock<Regex> = LazyLock::new(|| {
 
 #[must_use]
 pub fn parse(text: &str) -> Option<Parsed> {
-    let lines: Vec<&str> = text.lines().collect();
+    let lines = super::lines(text);
     let mut counts = Counts::default();
     let mut seen = false;
     for c in lines.iter().filter_map(|l| RESULT.captures(l)) {

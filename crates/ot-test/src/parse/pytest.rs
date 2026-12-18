@@ -24,7 +24,7 @@ struct Block<'a> {
 
 #[must_use]
 pub fn parse(text: &str) -> Option<Parsed> {
-    let lines: Vec<&str> = text.lines().collect();
+    let lines = super::lines(text);
     let summary = lines.iter().rposition(|l| {
         SUMMARY.is_match(l.trim()) && (l.contains(" in ") || l.contains("no tests"))
     })?;
