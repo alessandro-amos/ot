@@ -811,7 +811,7 @@ fn inside(
 ) -> Result<PathBuf, String> {
     let path = project::join_lexical(base, rel);
     let resolved = if follow {
-        path.canonicalize().unwrap_or_else(|_| path.clone())
+        ot_core::sys::canonicalize(&path).unwrap_or_else(|_| path.clone())
     } else {
         path.clone()
     };

@@ -6,7 +6,6 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use regex::Regex;
-use tokio::process::Command;
 
 use crate::dump::{self, Doc};
 use ot_core::run::{self, Limits};
@@ -95,13 +94,17 @@ impl Project {
     pub fn interpreter(&self, uv_python: Option<&str>) -> Vec<String> {
         if let Some(cmd) = &self.python {
             let mut cmd = cmd.clone();
-            if cmd[0].contains('/') {
+            if cmd[0].contains('/') || (cfg!(windows) && cmd[0].contains('\\')) {
                 cmd[0] = self.path.join(&cmd[0]).to_string_lossy().into_owned();
             }
             return cmd;
         }
-        let venv = self.path.join(".venv/bin/python");
-        if venv.exists() {
+        let venvs: &[&str] = if cfg!(windows) {
+            &[".venv/Scripts/python.exe", ".venv/bin/python"]
+        } else {
+            &[".venv/bin/python"]
+        };
+        if let Some(venv) = venvs.iter().map(|v| self.path.join(v)).find(|v| v.exists()) {
             return vec![venv.to_string_lossy().into_owned()];
         }
         if self.path.join("uv.lock").exists() || self.path.join("pyproject.toml").exists() {
@@ -115,7 +118,8 @@ impl Project {
             cmd.push("python".to_owned());
             return cmd;
         }
-        vec!["python3".to_owned()]
+        // On Windows `python3` is often the Microsoft Store stub.
+        vec![if cfg!(windows) { "python" } else { "python3" }.to_owned()]
     }
 
     /// The project's introspection, reused while `stamp` is unchanged and `refresh` is off.
@@ -138,7 +142,7 @@ impl Project {
             return Ok(Arc::clone(doc));
         }
         let argv = self.interpreter(uv_python);
-        let mut cmd = Command::new(&argv[0]);
+        let mut cmd = ot_core::sys::command(&argv[0]);
         cmd.args(&argv[1..])
             .arg(script)
             .current_dir(&self.path)
@@ -251,7 +255,7 @@ pub fn discover(
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let name = if base.is_empty() || into.contains_key(&base) {
             let rel = path.strip_prefix(root).unwrap_or(&path);
-            rel.to_string_lossy().replace('/', "-")
+            ot_core::sys::slash(rel).replace('/', "-")
         } else {
             base
         };
@@ -286,10 +290,7 @@ pub fn install_script(dir: &Path) -> Result<PathBuf, String> {
 /// `$XDG_CACHE_HOME/ot/django`, else `~/.cache/ot/django`.
 #[must_use]
 pub fn cache_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-    Some(base.join("ot").join("django"))
+    Some(ot_core::sys::cache_dir()?.join("ot").join("django"))
 }
 
 /// `base/rel` with `.` and `..` resolved lexically.
