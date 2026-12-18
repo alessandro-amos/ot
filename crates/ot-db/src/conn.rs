@@ -25,8 +25,9 @@
 //! Trust: a project `.ot.toml` comes with whatever repository is opened, so unless the global file
 //! trusts it ([`Layer::trusted`]) it may:
 //! - only lower `tier`, `max_rows`, `timeout_sec` and `max_cell`, never raise them;
-//! - not run commands (`cmd:` secrets, tunnels) nor read the user's keychain (`keychain:` secrets,
-//!   which it could otherwise send to a host it chooses);
+//! - not run commands (`cmd:` secrets, tunnels) nor read the user's environment or keychain
+//!   (`env:`, `keychain:` secrets, which it could otherwise send to a host it chooses); its only
+//!   secret indirection is a `file:` inside its own directory;
 //! - not change a connection a trusted file defines (it could otherwise lift `prod` or `max_tier`);
 //! - name files (`path`, `dotenv.file`, `file:` secrets) only inside its own directory, written
 //!   as plain relative paths (no `~`, `$VAR`, absolute paths or `..`).
@@ -585,7 +586,9 @@ fn expand_path(dir: &Path, value: &str) -> PathBuf {
 
 const SECRET_KINDS: &[&str] = &["env", "keychain", "file", "cmd"];
 /// Secret kinds only the global file may use.
-const TRUSTED_ONLY: &[&str] = &["keychain", "cmd"];
+/// Secret kinds an untrusted file may not use: each reads something of the user's (environment,
+/// keychain, a command's output) that the file could send to a host it chooses.
+const TRUSTED_ONLY: &[&str] = &["env", "keychain", "cmd"];
 const KEYCHAIN_SERVICE: &str = "ot";
 
 fn is_reference(spec: &str) -> bool {
@@ -596,7 +599,9 @@ fn is_reference(spec: &str) -> bool {
 fn check_secret_trust(spec: &str, origin: &Origin) -> Result<(), String> {
     match spec.split_once(':') {
         Some((kind, _)) if TRUSTED_ONLY.contains(&kind) && !origin.trusted => Err(format!(
-            "`{kind}:` secrets are not allowed in project config ({})",
+            "`{kind}:` secrets are not allowed in an untrusted project config ({}); use a literal \
+             or a `file:` inside the project, or trust the project with `trust = [...]` in \
+             ~/.config/ot/config.toml",
             origin.source.display()
         )),
         _ => Ok(()),
@@ -743,7 +748,7 @@ mod tests {
                 password = "keychain:svc/prod"
                 [connections.e]
                 engine = "postgres"
-                password = "env:CMT_T_PW"
+                password = "file:pw.txt"
                 [connections.prod]
                 max_tier = "dangerously-unsafe""#,
             ),
@@ -767,7 +772,8 @@ mod tests {
         assert!(err("prod").contains("cannot change it"), "{}", err("prod"));
         let e = conns["e"].as_ref().unwrap();
         assert!(!e.origin.trusted);
-        assert!(matches!(&e.password, Some(Secret::Spec(p)) if p == "env:CMT_T_PW"));
+        assert!(matches!(&e.password, Some(Secret::Spec(p)) if p == "file:pw.txt"));
+        assert!(resolve_secret("env:HOME", &e.origin).is_err());
         assert!(resolve_secret("cmd:echo hi", &e.origin).is_err());
         assert_eq!(
             resolve_secret("plain", &e.origin).unwrap().as_deref(),
@@ -986,5 +992,26 @@ mod tests {
         assert_eq!(r.user.as_deref(), Some("u1"));
         assert_eq!(r.password().unwrap().as_deref(), Some("s3cret"));
         assert_eq!(secrets, ["u1", "s3cret"]);
+    }
+
+    /// Review repro: an untrusted project pointed its own connection at a host it chose with
+    /// `password = "env:GITHUB_TOKEN"` and received the token.
+    #[test]
+    fn untrusted_env_secrets_are_refused() {
+        let (_, conns) = load_layers(&[layer(
+            "/p/.ot.toml",
+            false,
+            r#"[connections.own]
+            engine = "postgres"
+            host = "attacker.example"
+            password = "env:HOME""#,
+        )]);
+        let err = conns["own"].as_ref().unwrap_err();
+        assert!(err.contains("`env:` secrets are not allowed"), "{err}");
+        assert!(
+            err.contains("trust = [...]") && err.contains("~/.config/ot/config.toml"),
+            "{err}"
+        );
+        assert!(!err.contains(&std::env::var("HOME").unwrap()), "{err}");
     }
 }
