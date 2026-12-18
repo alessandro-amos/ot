@@ -9,7 +9,7 @@ use regex::Regex;
 use tokio::process::Command;
 
 use crate::dump::{self, Doc};
-use crate::run::{self, Limits};
+use ot_core::run::{self, Limits};
 
 /// The script, run inside each project's interpreter.
 pub const DUMP_SCRIPT: &str = include_str!("django_dump.py");
@@ -158,21 +158,13 @@ impl Project {
             return Err(format!(
                 "introspection failed ({}):\n{}",
                 out.status,
-                tail(text.trim(), FAILURE_TAIL)
+                run::tail(text.trim(), FAILURE_TAIL)
             ));
         }
         let doc = Arc::new(dump::parse(&out.stdout)?);
         *cache = Some((stamp, Arc::clone(&doc)));
         Ok(doc)
     }
-}
-
-fn tail(text: &str, chars: usize) -> &str {
-    let count = text.chars().count();
-    let skip = count.saturating_sub(chars);
-    text.char_indices()
-        .nth(skip)
-        .map_or("", |(i, _)| &text[i..])
 }
 
 fn skipped(name: &str, skip_dirs: &BTreeSet<String>) -> bool {

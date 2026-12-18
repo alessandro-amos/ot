@@ -14,7 +14,11 @@ import traceback
 
 MARK = "<<<CODEMODE-TOOLS-DJANGO>>>"
 SECRET = re.compile(r"PASS|SECRET|TOKEN|KEY|CREDENTIAL|PRIVATE|SALT|SIGNING|DSN", re.IGNORECASE)
-URL_PW = re.compile(r"([a-z][a-z0-9+.-]*://[^:/@\s]+:)([^@\s]+)(?=@)", re.IGNORECASE)
+# URL userinfo: `user:pw@` (user may be empty: `redis://:pw@host`) or a lone `token@`. The
+# password runs to the last `@` before whitespace or a quote (over-masks rather than leaks).
+URL_USERINFO = re.compile(r"""([a-z][a-z0-9+.-]*://)(?:([^:/?#@\s"']*):[^\s"']*|[^:/?#@\s"']+)@""",
+                          re.IGNORECASE)
+MAX_DEPTH = 20
 
 
 def where(obj):
@@ -233,20 +237,46 @@ def dump_migrations():
     return out
 
 
-def safe_repr(key, value):
-    if SECRET.search(key) and value:
+def mask_urls(text):
+    return URL_USERINFO.sub(
+        lambda m: f"{m.group(1)}{m.group(2)}:***@" if m.group(2) is not None else f"{m.group(1)}***@", text)
+
+
+def plain(value, depth=0):
+    """JSON-able copy: dicts with str keys, lists, scalars; anything else as its repr."""
+    if depth > MAX_DEPTH:
+        return repr(value)
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, dict):
+        return {str(k): plain(v, depth + 1) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [plain(v, depth + 1) for v in value]
+    try:
+        return repr(value)
+    except Exception:
+        return f"<{type(value).__name__}>"
+
+
+def mask(key, value):
+    """Secret-looking keys at any depth become ***; URL credentials are masked in every string."""
+    if value and SECRET.search(key):
         return "***"
-    try:
-        text = json.dumps(value, default=repr)
-    except Exception:
-        text = repr(value)
-    text = URL_PW.sub(r"\1***", text)
-    if len(text) > 400:
-        text = text[:400] + "…"
-    try:
-        return json.loads(text)
-    except Exception:
-        return text
+    if isinstance(value, dict):
+        return {k: mask(k, v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [mask("", v) for v in value]
+    if isinstance(value, str):
+        return mask_urls(value)
+    return value
+
+
+def safe_repr(key, value):
+    masked = mask(key, plain(value))
+    text = json.dumps(masked)
+    if len(text) > 400:  # cut after masking, so a cut never splits a secret out of its mask
+        return text[:400] + "…"
+    return masked
 
 
 def dump_settings():

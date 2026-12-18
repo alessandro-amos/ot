@@ -250,6 +250,11 @@ fn options() {
     );
     assert_eq!(spec.path, root.path().join("backend"));
     for bad in [
+        "discover = [\"..\"]",
+        "[projects.a]\npath = \"../elsewhere\"",
+        "[projects.a]\npath = \"/tmp\"",
+        "[projects.a]\npython = \"/tmp/py\"",
+        "[projects.a]\npath = \"x\"\npython = [\"../../py\"]",
         "uv_python = 3",
         "discover = \"x\"",
         "nope = 1",
@@ -462,4 +467,93 @@ fn grouping_keeps_item_counts() {
         [("a".to_owned(), vec![1, 2]), ("b".to_owned(), vec![3])]
     );
     assert_eq!((grouped.total, grouped.next), (5, Some(3)));
+}
+
+#[test]
+fn python_option_inside_root_or_bare_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = Root::new(tmp.path()).unwrap();
+    for ok in [
+        "[projects.a]\npath = \"x\"\npython = \".venv/bin/python\"",
+        "[projects.a]\npython = \"python3.12 -X dev\"",
+        "[projects.a]\npath = \"x/y\"\npython = [\"../bin/py\"]",
+    ] {
+        let opts: Options = ok.parse().unwrap();
+        assert!(Django::new(root.clone(), &opts).is_ok(), "{ok}");
+    }
+    let opts: Options = "[projects.a]\npython = \"/usr/bin/python3\""
+        .parse()
+        .unwrap();
+    let err = Django::new(root, &opts).err().unwrap();
+    assert_eq!(
+        err,
+        "`projects.a.python` must be inside the project: /usr/bin/python3"
+    );
+}
+
+#[tokio::test]
+async fn root_argument_must_stay_inside() {
+    let (_tmp, django) = fake_project("{}");
+    for root in ["..", "/tmp", "shop/../.."] {
+        let err = django
+            .list_projects(ProjectsArgs {
+                root: Some(root.into()),
+                ..ProjectsArgs::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(err.contains("outside the project"), "{root}: {err}");
+    }
+}
+
+/// The embedded script's masking, run in a real `python3` (skipped when there is none).
+#[test]
+fn script_masks_nested_settings_and_url_credentials() {
+    let tmp = tempfile::tempdir().unwrap();
+    let script = project::install_script(tmp.path()).unwrap();
+    let code = r#"
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("d", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+class Opaque:
+    def __repr__(self): return "Opaque(redis://:FAKE@h)"
+print(json.dumps({
+  "caches": m.safe_repr("CACHES", {"default": {"LOCATION": "redis://:FAKE@h:6379/1",
+      "OPTIONS": {"PASSWORD": "FAKE", "list": [{"token": "FAKE"}, "amqp://u:FAKE@q", ("t", "https://FAKE@x")]}}}),
+  "databases_like": m.safe_repr("DBS", {"default": {"OPTIONS": {"PASSWORD": "FAKE"}, "HOST": "h"}}),
+  "opaque": m.safe_repr("BROKER", Opaque()),
+  "long": m.safe_repr("BIG", {"u": "x" * 395 + " redis://:FAKE@h"}),
+  "secret": m.safe_repr("SECRET_KEY", "FAKE"),
+  "empty": m.safe_repr("API_TOKEN", ""),
+  "plain": m.safe_repr("TIME_ZONE", "UTC"),
+}))
+"#;
+    let Ok(out) = std::process::Command::new("python3")
+        .args(["-I", "-c", code])
+        .arg(&script)
+        .output()
+    else {
+        eprintln!("python3 not found: skipped");
+        return;
+    };
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!text.contains("FAKE"), "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["caches"]["default"]["LOCATION"], "redis://:***@h:6379/1");
+    assert_eq!(
+        v["caches"]["default"]["OPTIONS"]["list"][2][1],
+        "https://***@x"
+    );
+    assert_eq!(v["databases_like"]["default"]["OPTIONS"]["PASSWORD"], "***");
+    assert_eq!(v["opaque"], "Opaque(redis://:***@h)");
+    assert_eq!(
+        (v["secret"].as_str(), v["empty"].as_str()),
+        (Some("***"), Some(""))
+    );
+    assert_eq!(v["plain"], "UTC");
 }

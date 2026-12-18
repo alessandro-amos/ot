@@ -1,6 +1,13 @@
 //! `django` extension: models, urls, migrations, settings and management commands of one or many
 //! Django projects, from each project's live app registry instead of grepping.
 //!
+//! **Introspection executes the project's code**: `django.setup()` imports its settings, apps and
+//! models in its own interpreter (`.venv/bin/python` included), so whoever controls the project
+//! controls what runs. That is why `ot` loads this extension only from a trusted config layer (the
+//! global file, or a project listed in `trust`). Project paths, `discover` and a `python` given as
+//! a path must lie inside the project root; a bare `python` name (`python3.12`) is looked up on
+//! `PATH`, like the defaults `python3` and `uv`.
+//!
 //! A project is a directory with a `manage.py`, found under the root (at most 4 levels down, hidden
 //! and build directories skipped) on the first call, or listed in the config. Its settings module
 //! comes from `manage.py` (`DJANGO_SETTINGS_MODULE`, "…"). Each project is introspected by running
@@ -10,7 +17,8 @@
 //! has `uv.lock` or `pyproject.toml`, else `python3`. The result is cached in memory until a `.py`
 //! or `.env` file under the project's git work tree changes (or `refresh`). Every tool is
 //! read-only: the script reads the app registry, the migration graph and the applied-migrations
-//! table, and masks secret-looking settings; it writes nothing. Note that `uv run` may create or
+//! table, and masks settings whose names look secret (at any depth) and URL credentials in every
+//! value; it writes nothing. Note that `uv run` may create or
 //! sync the project's `.venv`, as it does for any command.
 //!
 //! Options (`[ext.django]`):
@@ -28,14 +36,13 @@
 mod dump;
 pub mod glob;
 mod project;
-pub mod run;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use ot_core::config::Options;
-use ot_core::{Extension, Page, PageArgs, Root, Routed, Window};
+use ot_core::{Extension, OneOrMany, Page, PageArgs, Root, Routed, Window};
 use regex::{Regex, RegexBuilder};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{Json, tool, tool_router};
@@ -85,24 +92,6 @@ struct ProjectSpec {
     path: PathBuf,
     settings: Option<String>,
     python: Option<Vec<String>>,
-}
-
-/// A name or a list of names.
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[serde(untagged)]
-pub enum OneOrMany {
-    One(String),
-    Many(Vec<String>),
-}
-
-impl OneOrMany {
-    #[must_use]
-    pub fn into_vec(self) -> Vec<String> {
-        match self {
-            Self::One(s) => vec![s],
-            Self::Many(v) => v,
-        }
-    }
 }
 
 /// Which projects a tool answers about.
@@ -722,8 +711,8 @@ impl Config {
                 "discover" => {
                     config.discover = strings(value, "discover")?
                         .iter()
-                        .map(|d| root.resolve(Some(d)))
-                        .collect();
+                        .map(|d| inside(root, root.path(), d, true, "discover"))
+                        .collect::<Result<_, _>>()?;
                 }
                 "skip_dirs" => {
                     config.skip_dirs = strings(value, "skip_dirs")?.into_iter().collect();
@@ -773,11 +762,55 @@ impl ProjectSpec {
         {
             return Err(format!("`projects.{name}`: unknown option `{other}`"));
         }
+        let what = format!("projects.{name}.path");
+        let path = inside(
+            root,
+            root.path(),
+            text("path")?.as_deref().unwrap_or("."),
+            true,
+            &what,
+        )?;
+        if let Some(program) = python
+            .as_ref()
+            .map(|cmd| &cmd[0])
+            .filter(|p| p.contains('/'))
+        {
+            // As named: a venv's python is usually a symlink to an interpreter elsewhere.
+            inside(
+                root,
+                &path,
+                program,
+                false,
+                &format!("projects.{name}.python"),
+            )?;
+        }
         Ok(Self {
-            path: root.resolve(text("path")?.as_deref()),
+            path,
             settings: text("settings")?,
             python,
         })
+    }
+}
+
+/// `base/rel` resolved lexically, refused unless inside the root (and, with `follow`, also once
+/// symlinks are followed, when it exists).
+fn inside(
+    root: &Root,
+    base: &Path,
+    rel: &str,
+    follow: bool,
+    what: &str,
+) -> Result<PathBuf, String> {
+    let path = project::join_lexical(base, rel);
+    let resolved = if follow {
+        path.canonicalize().unwrap_or_else(|_| path.clone())
+    } else {
+        path.clone()
+    };
+    if path.starts_with(root.path()) && resolved.starts_with(root.path()) {
+        Ok(path)
+    } else {
+        Err(format!("`{what}` must be inside the project: {rel}"))
     }
 }
 
