@@ -40,10 +40,14 @@ Runtime needs, per extension: `docker` CLI (docker), `ast-grep` is built in, a l
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "ot": { "type": "local", "command": ["ot", "serve"] }
+    "servers": {
+      "ot": { "type": "local", "command": ["ot", "serve"] }
+    }
   }
 }
 ```
+
+That is OpenCode V2 (`mcp.servers`); V1 configs with `"mcp": { "ot": { … } }` are still accepted.
 
 The server's working directory is the project root; paths in tool calls and results are relative
 to it.
