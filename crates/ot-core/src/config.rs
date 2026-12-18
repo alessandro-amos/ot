@@ -12,6 +12,10 @@
 //! Global file: `$OT_CONFIG`, else `$XDG_CONFIG_HOME/ot/config.toml`, else `~/.config/ot/config.toml`.
 //! Project file: the first `.ot.toml` found walking up from the server's working directory.
 //! Project options override global ones key by key; a project `deny` replaces the global one.
+//!
+//! Trust: a project file comes with whatever repository is opened, so extensions that run
+//! commands or reach other machines (secret commands, tunnels) take those options only from the
+//! global file. [`Config::layers`] keeps each file's own options for that check.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -29,6 +33,30 @@ pub struct Config {
     pub deny: Option<Vec<String>>,
     /// Files that were read, lowest precedence first.
     pub sources: Vec<PathBuf>,
+    /// Each file's own `[ext.*]` tables (unmerged, `enabled` included), lowest precedence first.
+    pub layers: Vec<Layer>,
+}
+
+/// One config file's extension tables, before merging.
+#[derive(Debug, Clone)]
+pub struct Layer {
+    pub path: PathBuf,
+    /// The global file (`$OT_CONFIG` or `~/.config/ot/config.toml`): chosen by the user, not by
+    /// the repository being opened.
+    pub trusted: bool,
+    pub extensions: BTreeMap<String, Options>,
+}
+
+impl Config {
+    /// The `[ext.<name>]` table of each file that has one, lowest precedence first.
+    pub fn layers_of<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> impl Iterator<Item = (&'a Layer, &'a Options)> {
+        self.layers
+            .iter()
+            .filter_map(move |l| l.extensions.get(name).map(|o| (l, o)))
+    }
 }
 
 #[derive(Debug)]
@@ -73,16 +101,23 @@ impl Config {
         let mut merged: BTreeMap<String, Options> = BTreeMap::new();
         let mut sources = Vec::new();
         let mut deny = None;
-        for path in global.into_iter().chain(project) {
+        let mut layers = Vec::new();
+        let files = global.map(|p| (p, true)).into_iter();
+        for (path, trusted) in files.chain(project.map(|p| (p, false))) {
             let file = read_file(&path)?;
             deny = file.deny.or(deny);
-            for (name, opts) in file.extensions {
+            for (name, opts) in &file.extensions {
                 if opts.get("enabled").is_some_and(|v| !v.is_bool()) {
                     let msg = format!("`ext.{name}.enabled` must be true or false");
                     return Err(ConfigError::Shape(path, msg));
                 }
-                merged.entry(name).or_default().extend(opts);
+                merged.entry(name.clone()).or_default().extend(opts.clone());
             }
+            layers.push(Layer {
+                path: path.clone(),
+                trusted,
+                extensions: file.extensions.into_iter().collect(),
+            });
             sources.push(path);
         }
         let extensions = merged
@@ -99,6 +134,7 @@ impl Config {
             extensions,
             deny,
             sources,
+            layers,
         }))
     }
 }
@@ -214,6 +250,49 @@ mod tests {
         assert_eq!(cfg.extensions["db"]["url"].as_str(), Some("b"));
         assert_eq!(cfg.extensions["db"]["pool"].as_integer(), Some(2));
         assert_eq!(cfg.sources, [global, root.join("proj/.ot.toml")]);
+    }
+
+    #[test]
+    fn layers_keep_each_file_and_its_trust() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let global = write(&root, "g.toml", "[ext.db]\nurl = \"a\"\n[ext.search]\n");
+        write(&root, ".ot.toml", "[ext.db]\nurl = \"b\"\n");
+        let cfg = Config::load_from(Some(global.clone()), &root)
+            .unwrap()
+            .unwrap();
+        let db: Vec<_> = cfg
+            .layers_of("db")
+            .map(|(l, o)| {
+                (
+                    l.path.clone(),
+                    l.trusted,
+                    o["url"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            db,
+            [
+                (global.clone(), true, "a".to_owned()),
+                (root.join(".ot.toml"), false, "b".to_owned())
+            ]
+        );
+        assert_eq!(cfg.layers_of("search").count(), 1);
+        assert_eq!(
+            cfg.extensions["db"]["url"].as_str(),
+            Some("b"),
+            "merge unchanged"
+        );
+
+        // A project file that is also the global file (OT_CONFIG pointing into the repo) is read
+        // once, as the trusted global.
+        let same = root.join(".ot.toml");
+        let cfg = Config::load_from(Some(same.clone()), &root)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cfg.layers.len(), 1);
+        assert!(cfg.layers[0].trusted);
     }
 
     #[test]
