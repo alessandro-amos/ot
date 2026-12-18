@@ -483,16 +483,20 @@ impl Conn {
     }
 }
 
-/// `path`, else the URL's: `sqlite:///relative` | `sqlite:////absolute`.
+/// `path`, else the URL's: `sqlite:///relative` | `sqlite:////absolute` | `sqlite:///C:/x.db`
+/// (a drive is absolute with three or four slashes).
 fn sqlite_path(path: Option<&str>, url: Option<&url::Url>) -> String {
     match (path, url) {
         (Some(p), _) => p.to_owned(),
         (None, Some(u)) => {
             let p = decode(u.path());
-            if p.starts_with("//") {
-                format!("/{}", p.trim_start_matches('/'))
+            let rest = p.trim_start_matches('/');
+            let b = rest.as_bytes();
+            let drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
+            if p.starts_with("//") && !drive {
+                format!("/{rest}")
             } else {
-                p.trim_start_matches('/').to_owned()
+                rest.to_owned()
             }
         }
         (None, None) => String::new(),
@@ -875,6 +879,10 @@ mod tests {
             prod = true
             [connections.s]
             url = "sqlite:////tmp/abs.db"
+            [connections.w]
+            url = "sqlite:///C:/data/abs.db"
+            [connections.w4]
+            url = "sqlite:////C:/data/abs.db"
             [connections.r]
             url = "sqlite:///rel.db""#,
         )]);
@@ -895,10 +903,24 @@ mod tests {
             (p.engine, p.port, p.max_tier),
             (Engine::Mysql, 3306, Some(Tier::Safe))
         );
+        // `/tmp/abs.db` is absolute on Unix; on Windows it is under the drive of the dir.
+        #[cfg(unix)]
         assert_eq!(
             conns["s"].as_ref().unwrap().path.as_deref(),
             Some(Path::new("/tmp/abs.db"))
         );
+        for name in ["w", "w4"] {
+            let path = conns[name].as_ref().unwrap().path.clone().unwrap();
+            if cfg!(windows) {
+                assert_eq!(path, Path::new("C:/data/abs.db"), "{name}");
+            } else {
+                assert!(
+                    path.ends_with("C:/data/abs.db"),
+                    "{name}: {}",
+                    path.display()
+                );
+            }
+        }
         assert_eq!(
             conns["r"].as_ref().unwrap().path.as_deref(),
             Some(d.path().join("rel.db").as_path())
@@ -1035,11 +1057,16 @@ mod tests {
     fn secrets_resolve_on_use_and_failing_commands_stay_quiet() {
         let d = tempfile::tempdir().unwrap();
         let marker = d.path().join("ran");
-        let text = format!(
-            "[connections.bad]\nengine = \"postgres\"\n\
-             user = \"cmd:touch {}; echo FAKE_SECRET >&2; exit 1\"\n",
-            marker.display()
-        );
+        let script = if cfg!(windows) {
+            format!(
+                "type nul > \"{}\" & echo FAKE_SECRET 1>&2 & exit /b 1",
+                marker.display()
+            )
+        } else {
+            format!("touch {}; echo FAKE_SECRET >&2; exit 1", marker.display())
+        };
+        // A TOML literal string: the Windows path has `\`.
+        let text = format!("[connections.bad]\nengine = \"postgres\"\nuser = 'cmd:{script}'\n");
         let (_, conns) = load_layers(&[layer("/g.toml", true, &text)]);
         assert!(!marker.exists(), "nothing runs at load");
         let bad = conns["bad"].as_ref().unwrap();
