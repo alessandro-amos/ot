@@ -1065,7 +1065,7 @@ impl Db {
     }
 
     #[tool(
-        description = "Run ONE read-only statement (SELECT/WITH/SHOW/EXPLAIN/VALUES) inside a READ ONLY transaction. Long cells are cut. Prefer one script that runs several queries and returns a summary.",
+        description = "Run ONE read-only statement (SELECT/WITH/SHOW/EXPLAIN/VALUES) inside a READ ONLY transaction. Long cells are cut. SELECT only the columns you need; aggregate in SQL rather than fetching rows to count them.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn query(

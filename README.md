@@ -48,6 +48,39 @@ Runtime needs, per extension: `docker` CLI (docker), `ast-grep` is built in, a l
 The server's working directory is the project root; paths in tool calls and results are relative
 to it.
 
+## Wire it into Claude Code
+
+`ot` is a plain stdio MCP server, so Claude Code needs no adapter:
+
+```sh
+claude mcp add ot --scope project -- ot serve   # writes .mcp.json, commit it to share
+```
+
+or by hand in `.mcp.json` at the project root:
+
+```json
+{ "mcpServers": { "ot": { "type": "stdio", "command": "ot", "args": ["serve"] } } }
+```
+
+Tools show up as `mcp__ot__<extension>_<tool>` (deferred: Claude Code loads a schema when the tool is
+first needed, so 40-odd tools cost no context up front). Differences from OpenCode Code Mode:
+
+- One tool call per round trip: there is no script to batch calls and trim results. The tools
+  already page and summarize, so pass `limit`, `count`, `level`, `max_rows` instead of fetching
+  everything.
+- Permissions are Claude Code's. Allow the read tools and keep the writers on ask, e.g. in
+  `.claude/settings.json`:
+
+  ```json
+  { "permissions": {
+      "allow": ["mcp__ot"],
+      "ask": ["mcp__ot__db_exec_write", "mcp__ot__db_batch_write", "mcp__ot__db_tunnel_close_write", "mcp__ot__test_run"]
+  } }
+  ```
+
+  (`_write` tools exist only when a connection's tier allows writes.)
+- Results over `MAX_MCP_OUTPUT_TOKENS` (25k by default) are cut by Claude Code; lower `limit`.
+
 ## Configure
 
 Two files are merged: the **global** one (`~/.config/ot/config.toml`, or `$OT_CONFIG`) and the nearest
