@@ -21,6 +21,10 @@ impl Deny {
     /// An invalid pattern.
     pub fn new(root: &Path, patterns: &[impl AsRef<str>]) -> Result<Self, String> {
         let mut builder = GitignoreBuilder::new(root);
+        // NTFS names are case-insensitive: `.ENV` is the same file as `.env`.
+        builder
+            .case_insensitive(cfg!(windows))
+            .map_err(|e| format!("deny: {e}"))?;
         for p in patterns {
             builder
                 .add_line(None, p.as_ref())
@@ -46,5 +50,15 @@ impl Deny {
                 .0
                 .matched_path_or_any_parents(file, file.is_dir())
                 .is_ignore()
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    #[test]
+    fn names_ignore_case_on_windows() {
+        let deny = super::Deny::new(std::path::Path::new(r"C:\p"), super::DEFAULT_DENY).unwrap();
+        assert!(deny.denies_name(".ENV".as_ref()));
+        assert!(deny.denies(std::path::Path::new(r"C:\p\sub\.Env.Local")));
     }
 }
