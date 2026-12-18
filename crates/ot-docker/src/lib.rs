@@ -326,7 +326,7 @@ impl Docker {
     /// See [`files::plan`]; docker compose fails.
     pub async fn compose_config(&self, args: ComposeArgs) -> Result<Compose, String> {
         let plan = files::plan(&self.root, &self.root.resolve(args.path.as_deref()))?;
-        let mut cmd = Command::new("docker");
+        let mut cmd = ot_core::sys::command("docker");
         cmd.args(plan.args()).current_dir(&plan.dir);
         let cfg: Value = serde_json::from_str(&run::run(cmd, SLOW).await?.checked()?)
             .map_err(|e| format!("unexpected docker compose output: {e}"))?;
@@ -339,7 +339,7 @@ impl Docker {
 }
 
 fn docker<'a>(args: impl IntoIterator<Item = &'a str>) -> Command {
-    let mut cmd = Command::new("docker");
+    let mut cmd = ot_core::sys::command("docker");
     cmd.args(args);
     cmd
 }

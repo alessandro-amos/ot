@@ -606,7 +606,7 @@ impl Tests {
 }
 
 fn command(suite: &Suite, argv: &[String], dir: &Path) -> Command {
-    let mut cmd = Command::new(&argv[0]);
+    let mut cmd = ot_core::sys::command(&argv[0]);
     cmd.args(&argv[1..])
         .current_dir(dir)
         .env("NO_COLOR", "1")

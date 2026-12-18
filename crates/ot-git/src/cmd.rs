@@ -7,7 +7,6 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
 
 /// Largest diff read at once.
 pub const DIFF_CAP: usize = 32 << 20;
@@ -59,7 +58,7 @@ pub async fn run_with_input(
     input: Option<Vec<u8>>,
     cap: usize,
 ) -> Result<Output, String> {
-    let mut child = Command::new("git")
+    let mut child = ot_core::sys::command("git")
         .current_dir(dir)
         .args(CONFIG)
         .args(args)

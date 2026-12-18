@@ -347,6 +347,7 @@ fn explicit_file_path_is_searched() {
     assert_eq!(found.unwrap().items, ["src/lib.rs"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn never_leaves_the_project() {
     let (tmp, root) = tree(&[("a.rs", "x\n")]);
@@ -518,6 +519,7 @@ fn rgignore_is_honored() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn unreadable_files_are_reported() {
     use std::os::unix::fs::PermissionsExt;

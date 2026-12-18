@@ -368,12 +368,10 @@ fn cargo_same_name_in_two_binaries() {
     assert_eq!(p.failures[1].message, "boom in tests/it.rs");
 }
 
+#[cfg(unix)]
 #[test]
 fn vitest_text_after_the_report_and_symlinked_dir() {
-    let noisy = format!(
-        "before\n{}\nafter {{ not json }}\n",
-        fixture("vitest.json")
-    );
+    let noisy = format!("before\n{}\nafter {{ not json }}\n", fixture("vitest.json"));
     let p = parse::vitest::parse(&noisy, Path::new("/home/dev/web")).unwrap();
     assert_eq!(p.failures[0].id, "src/a.test.js > math > fails");
 
@@ -695,7 +693,10 @@ fn changed_exit_3_is_not_silent() {
     let why = "echo \\\"unmapped file $PWD/lib/x.py\\\" >&2; exit 3";
     let t = tests(&p, &suite(why)).unwrap();
     let err = changed(&t).unwrap_err();
-    assert!(err.contains("exit 3") && err.contains("unmapped file lib/x.py"), "{err}");
+    assert!(
+        err.contains("exit 3") && err.contains("unmapped file lib/x.py"),
+        "{err}"
+    );
     assert!(!err.contains(&p.root.display().to_string()), "{err}");
 
     let t = tests(&p, &suite(&format!("echo app.tests.T; {why}"))).unwrap();
@@ -703,7 +704,10 @@ fn changed_exit_3_is_not_silent() {
     assert_eq!(r.labels, ["app.tests.T"]);
     let warning = r.warning.clone().unwrap();
     assert!(warning.contains("unmapped file lib/x.py"), "{warning}");
-    assert_eq!(t.last_run(LastArgs::default().with_suite("api")).unwrap(), r);
+    assert_eq!(
+        t.last_run(LastArgs::default().with_suite("api")).unwrap(),
+        r
+    );
 
     let t = tests(&p, &suite("exit 3")).unwrap();
     assert!(changed(&t).unwrap_err().contains("no reason given"));

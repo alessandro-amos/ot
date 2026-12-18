@@ -43,6 +43,7 @@ fn truncated_or_headerless_messages_fail() {
 
 // ---- conversions --------------------------------------------------------------------------
 
+#[cfg(unix)]
 #[test]
 fn uris_round_trip_with_escapes() {
     let path = Path::new("/tmp/a dir/çà#?%/x.rs");
@@ -51,6 +52,19 @@ fn uris_round_trip_with_escapes() {
     assert_eq!(uri_to_path(&uri).unwrap(), path);
     assert_eq!(uri_to_path("file:///a/b%2"), Some("/a/b%2".into()));
     assert_eq!(uri_to_path("untitled:x"), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_uris_have_a_drive() {
+    let path = Path::new(r"C:\a dir\x.rs");
+    let uri = path_to_uri(path);
+    assert_eq!(uri, "file:///C:/a%20dir/x.rs");
+    assert_eq!(uri_to_path(&uri).unwrap(), path);
+    assert_eq!(
+        uri_to_path("file:///c%3A/a/x.rs").unwrap(),
+        Path::new(r"C:\a\x.rs")
+    );
 }
 
 #[test]
@@ -607,6 +621,7 @@ async fn clangd_end_to_end() {
 // ---- read policy, stalls, stale documents (regressions) -------------------------------------
 
 /// `p/` is the root: `.env.h` is denied, `alias.h` links to it, `external.h` leaves the root.
+#[cfg(unix)]
 fn privacy_fixture() -> (tempfile::TempDir, Root) {
     let tmp = tempfile::tempdir().unwrap();
     write_tree(
@@ -628,6 +643,7 @@ fn privacy_fixture() -> (tempfile::TempDir, Root) {
     (tmp, root)
 }
 
+#[cfg(unix)]
 #[test]
 fn lines_never_read_withheld_files() {
     let (tmp, root) = privacy_fixture();
@@ -646,6 +662,7 @@ fn lines_never_read_withheld_files() {
     assert_eq!(lines.get(&outer, 1), Some("constexpr int OUTER = 514;"));
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn clangd_withholds_denied_and_escaping_files() {
     if !installed("clangd") {

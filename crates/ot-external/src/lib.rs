@@ -76,7 +76,7 @@ impl Spec {
     }
 
     fn command(&self) -> Command {
-        let mut cmd = Command::new(&self.program);
+        let mut cmd = ot_core::sys::command(&self.program);
         cmd.args(&self.args).envs(&self.env).current_dir(&self.cwd);
         cmd
     }
