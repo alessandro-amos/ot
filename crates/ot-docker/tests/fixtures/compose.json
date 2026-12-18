@@ -1,0 +1,59 @@
+{
+  "name": "shop",
+  "networks": {
+    "default": {
+      "name": "shop_default",
+      "ipam": {}
+    }
+  },
+  "services": {
+    "db": {
+      "command": [
+        "postgres",
+        "-c",
+        "max_connections=300"
+      ],
+      "container_name": "shop-db",
+      "entrypoint": null,
+      "environment": {
+        "POSTGRES_DB": "shop",
+        "POSTGRES_PASSWORD": "shop",
+        "POSTGRES_USER": "shop"
+      },
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "pg_isready -U shop -d shop"
+        ],
+        "timeout": "5s",
+        "interval": "5s",
+        "retries": 10
+      },
+      "image": "postgres:17-alpine",
+      "networks": {
+        "default": null
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "target": 5432,
+          "published": "5433",
+          "protocol": "tcp"
+        }
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "shop-db-data",
+          "target": "/var/lib/postgresql/data",
+          "volume": {}
+        }
+      ]
+    }
+  },
+  "volumes": {
+    "shop-db-data": {
+      "name": "shop_shop-db-data"
+    }
+  }
+}

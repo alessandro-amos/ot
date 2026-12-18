@@ -1,0 +1,3 @@
+{"BlockIO":"11.9GB / 581MB","CPUPerc":"1.19%","Container":"f7371a93aae869f59bed2eb262fd0a7f45deddb02a15b6a183a4b17237f0c202","ID":"f7371a93aae8","MemPerc":"0.93%","MemUsage":"149.1MiB / 15.66GiB","Name":"shop-prodcopy","NetIO":"629kB / 646kB","PIDs":"6"}
+{"BlockIO":"11.4GB / 6.9MB","CPUPerc":"0.16%","Container":"f338f751d50a476b2e7235f103dbf1ab6beb74afa44ca25669a07e9052b50aa4","ID":"f338f751d50a","MemPerc":"93.26%","MemUsage":"477.5MiB / 512MiB","Name":"shop-calculadora-rtc","NetIO":"157kB / 211kB","PIDs":"47"}
+{"BlockIO":"248GB / 90.1GB","CPUPerc":"6.60%","Container":"da220459861a39faf75a98c2b73f5a3d8b4a19fdfbdd3858813f329391f2128a","ID":"da220459861a","MemPerc":"1.13%","MemUsage":"181.9MiB / 15.66GiB","Name":"shop-db","NetIO":"45GB / 42.1GB","PIDs":"11"}

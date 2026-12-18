@@ -1,0 +1,22 @@
+[package]
+name = "ot-docker"
+description = "ot extension: read-only Docker views (ps, logs, inspect, stats, compose) on the docker CLI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ot-core.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "process", "time", "io-util", "net"] }
+toml.workspace = true
+regex = "1"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "process", "time", "io-util", "net", "macros", "io-std"] }
+
+[lints]
+workspace = true

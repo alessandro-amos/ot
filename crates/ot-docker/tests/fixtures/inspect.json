@@ -1,0 +1,240 @@
+[
+ {
+  "Name": "/shop-db",
+  "State": {
+   "Status": "running",
+   "Running": true,
+   "Paused": false,
+   "Restarting": false,
+   "OOMKilled": false,
+   "Dead": false,
+   "Pid": 327,
+   "ExitCode": 0,
+   "Error": "",
+   "StartedAt": "2026-12-14T11:59:53.899325757Z",
+   "FinishedAt": "2026-12-14T02:46:21.66029624Z",
+   "Health": {
+    "Status": "healthy",
+    "FailingStreak": 0,
+    "Log": [
+     {
+      "Start": "2026-12-18T00:24:48.763075494-03:00",
+      "End": "2026-12-18T00:24:48.800046564-03:00",
+      "ExitCode": 0,
+      "Output": "/run/postgresql:5432 - accepting connections\n"
+     },
+     {
+      "Start": "2026-12-18T00:24:53.805392179-03:00",
+      "End": "2026-12-18T00:24:53.837773939-03:00",
+      "ExitCode": 0,
+      "Output": "/run/postgresql:5432 - accepting connections\n"
+     },
+     {
+      "Start": "2026-12-18T00:24:58.842347217-03:00",
+      "End": "2026-12-18T00:24:58.875076436-03:00",
+      "ExitCode": 0,
+      "Output": "/run/postgresql:5432 - accepting connections\n"
+     },
+     {
+      "Start": "2026-12-18T00:25:03.880574552-03:00",
+      "End": "2026-12-18T00:25:03.916988412-03:00",
+      "ExitCode": 0,
+      "Output": "/run/postgresql:5432 - accepting connections\n"
+     },
+     {
+      "Start": "2026-12-18T00:25:08.919942058-03:00",
+      "End": "2026-12-18T00:25:08.951022437-03:00",
+      "ExitCode": 0,
+      "Output": "/run/postgresql:5432 - accepting connections\n"
+     }
+    ]
+   }
+  },
+  "Config": {
+   "Image": "postgres:17-alpine",
+   "Env": [
+    "POSTGRES_DB=shop",
+    "POSTGRES_USER=shop",
+    "POSTGRES_PASSWORD=shop",
+    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "GOSU_VERSION=1.20",
+    "LANG=en_US.utf8",
+    "PG_MAJOR=17",
+    "PG_VERSION=17.12",
+    "PG_SHA256=9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55",
+    "DOCKER_PG_LLVM_DEPS=llvm22-dev \t\tclang22",
+    "PGDATA=/var/lib/postgresql/data"
+   ],
+   "Cmd": [
+    "postgres",
+    "-c",
+    "max_connections=300"
+   ],
+   "Entrypoint": [
+    "docker-entrypoint.sh"
+   ],
+   "Labels": {
+    "com.docker.compose.config-hash": "f7ec40445f872a697491cfc762d7651a09d2f82f0208cad97ac91b40d07a4b66",
+    "com.docker.compose.container-number": "1",
+    "com.docker.compose.depends_on": "",
+    "com.docker.compose.image": "sha256:f1f9df4c9786240d91260ddd903d97f1886782bb61d93ac5d73efbb57efddc3c",
+    "com.docker.compose.oneoff": "False",
+    "com.docker.compose.project": "shop",
+    "com.docker.compose.project.config_files": "/home/dev/shop/.claude/worktrees/otimizar-ci-onda2/docker-compose.yml",
+    "com.docker.compose.project.working_dir": "/home/dev/shop/.claude/worktrees/otimizar-ci-onda2",
+    "com.docker.compose.replace": "shop-db",
+    "com.docker.compose.service": "db",
+    "com.docker.compose.version": "5.5.0"
+   }
+  },
+  "HostConfig": {
+   "RestartPolicy": {
+    "Name": "no",
+    "MaximumRetryCount": 0
+   }
+  },
+  "NetworkSettings": {
+   "Ports": {
+    "5432/tcp": [
+     {
+      "HostIp": "0.0.0.0",
+      "HostPort": "5433"
+     },
+     {
+      "HostIp": "::",
+      "HostPort": "5433"
+     }
+    ]
+   },
+   "Networks": {
+    "shop_default": {}
+   }
+  },
+  "Mounts": [
+   {
+    "Type": "volume",
+    "Name": "shop_shop-db-data",
+    "Source": "/var/lib/docker/volumes/shop_shop-db-data/_data",
+    "Destination": "/var/lib/postgresql/data",
+    "Driver": "local",
+    "Mode": "rw",
+    "RW": true,
+    "Propagation": ""
+   }
+  ],
+  "RestartCount": 0
+ },
+ {
+  "Name": "/shop-calculadora-rtc",
+  "State": {
+   "Status": "running",
+   "Running": true,
+   "Paused": false,
+   "Restarting": false,
+   "OOMKilled": false,
+   "Dead": false,
+   "Pid": 2586690,
+   "ExitCode": 0,
+   "Error": "",
+   "StartedAt": "2026-12-16T15:11:50.90125288Z",
+   "FinishedAt": "0001-01-01T00:00:00Z",
+   "Health": {
+    "Status": "healthy",
+    "FailingStreak": 0,
+    "Log": [
+     {
+      "Start": "2026-12-18T00:24:21.995933513-03:00",
+      "End": "2026-12-18T00:24:22.04223533-03:00",
+      "ExitCode": 0,
+      "Output": ""
+     },
+     {
+      "Start": "2026-12-18T00:24:32.043895189-03:00",
+      "End": "2026-12-18T00:24:32.086332366-03:00",
+      "ExitCode": 0,
+      "Output": ""
+     },
+     {
+      "Start": "2026-12-18T00:24:42.091752032-03:00",
+      "End": "2026-12-18T00:24:42.121866949-03:00",
+      "ExitCode": 0,
+      "Output": ""
+     },
+     {
+      "Start": "2026-12-18T00:24:52.133886059-03:00",
+      "End": "2026-12-18T00:24:52.157278698-03:00",
+      "ExitCode": 0,
+      "Output": ""
+     },
+     {
+      "Start": "2026-12-18T00:25:02.165343583-03:00",
+      "End": "2026-12-18T00:25:02.20022677-03:00",
+      "ExitCode": 0,
+      "Output": ""
+     }
+    ]
+   }
+  },
+  "Config": {
+   "Image": "shop-calculadora-rtc:1.7.3",
+   "Env": [
+    "JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=60 -XX:+UseSerialGC -Xss512k -XX:TieredStopAtLevel=1",
+    "PATH=/opt/java/openjdk/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "JAVA_HOME=/opt/java/openjdk",
+    "LANG=en_US.UTF-8",
+    "LANGUAGE=en_US:en",
+    "LC_ALL=en_US.UTF-8",
+    "JAVA_VERSION=jdk-25.0.5.1+2"
+   ],
+   "Cmd": null,
+   "Entrypoint": [
+    "java",
+    "-Dspring.profiles.active=offline",
+    "-jar",
+    "/app/api-regime-geral.jar"
+   ],
+   "Labels": {
+    "com.docker.compose.config-hash": "2edeaf9b81290d5c338bf3c9ffc0bb33ec27ac1768e55e43e11e46129039c435",
+    "com.docker.compose.container-number": "1",
+    "com.docker.compose.depends_on": "",
+    "com.docker.compose.image": "sha256:e72b472905968be4840d477e5f49084c7e8f8c39f6b8e5788d79755478ddcb4f",
+    "com.docker.compose.oneoff": "False",
+    "com.docker.compose.project": "shop",
+    "com.docker.compose.project.config_files": "/home/dev/shop/.claude/worktrees/fiscal-emissor/docker-compose.yml",
+    "com.docker.compose.project.working_dir": "/home/dev/shop/.claude/worktrees/fiscal-emissor",
+    "com.docker.compose.replace": "shop-calculadora-rtc",
+    "com.docker.compose.service": "calculadora-rtc",
+    "com.docker.compose.version": "5.5.0",
+    "org.opencontainers.image.created": "2026-11-23T15:53:18.425428+00:00",
+    "org.opencontainers.image.description": "The Ubuntu container image maintained by Canonical\n\nUbuntu is a Debian-based Linux operating system that runs from the desktop to the cloud, to all your internet connected things.\nIt is the world's most popular operating system across public clouds and OpenStack clouds.\nIt is the number one platform for containers; from Docker to Kubernetes to LXD, Ubuntu can run your containers at scale.\nFast, secure and simple, Ubuntu powers millions of PCs worldwide.\n",
+    "org.opencontainers.image.title": "ubuntu",
+    "org.opencontainers.image.version": "26.04"
+   }
+  },
+  "HostConfig": {
+   "RestartPolicy": {
+    "Name": "no",
+    "MaximumRetryCount": 0
+   }
+  },
+  "NetworkSettings": {
+   "Ports": {
+    "8080/tcp": [
+     {
+      "HostIp": "0.0.0.0",
+      "HostPort": "8390"
+     },
+     {
+      "HostIp": "::",
+      "HostPort": "8390"
+     }
+    ]
+   },
+   "Networks": {
+    "shop_default": {}
+   }
+  },
+  "Mounts": [],
+  "RestartCount": 0
+ }
+]
