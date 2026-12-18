@@ -515,6 +515,11 @@ fn library_and_app_paths_must_stay_inside_the_root() {
         "libraries = [{ dir = \"ui\", import = \"x\" }]\napps = [\"../*\"]",
         "libraries = [{ dir = \"ui\", import = \"x\" }]\napps = [\"/tmp/*/src\"]",
         "libraries = [{ dir = \"ui\", import = \"x\" }]\napps = [\"apps/*/../../..\"]",
+        // a glob may not climb at all: `**` can be zero levels
+        "libraries = [{ dir = \"ui\", import = \"x\" }]\napps = [\"apps/*/../src\"]",
+        "libraries = [{ dir = \"ui\", import = \"x\" }]\napps = [\"**/../x\"]",
+        "libraries = [{ dir = \"ui\", import = \"x\" }]\napps = ['apps\\*\\..\\src']",
+        "libraries = [{ dir = \"ui\", import = \"x\" }]\napps = ['C:\\x\\*']",
     ] {
         let options: Options = toml::from_str(config).unwrap();
         let err = Vue::new(Root::new(tmp.path()).unwrap(), &options)
@@ -525,7 +530,7 @@ fn library_and_app_paths_must_stay_inside_the_root() {
     // Climbing back down stays inside.
     vue(
         tmp.path(),
-        "libraries = [{ dir = \"./ui/../ui\", import = \"x\" }]\napps = [\"apps/*/../src\"]",
+        "libraries = [{ dir = \"./ui/../ui\", import = \"x\" }]\napps = [\"apps/*/src\"]",
     );
 }
 
@@ -659,4 +664,31 @@ fn real() {
             eprintln!("{}", serde_json::to_string(x).unwrap());
         }
     }
+}
+
+#[test]
+fn app_globs_accept_backslashes() {
+    let tmp = tempfile::tempdir().unwrap();
+    for d in ["ui", "apps/a/src", "apps/b/src", "apps/c/lib"] {
+        std::fs::create_dir_all(tmp.path().join(d)).unwrap();
+    }
+    let dirs = |apps: &str| {
+        let v = vue(
+            tmp.path(),
+            &format!("libraries = [{{ dir = \"ui\", import = \"x\" }}]\napps = [{apps}]"),
+        );
+        let mut errors = Vec::new();
+        let found: Vec<String> = v
+            .index
+            .app_dirs(&mut errors)
+            .iter()
+            .map(|d| v.index.root.display(d))
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
+        found
+    };
+    let slash = dirs(r#""apps/*/src""#);
+    assert_eq!(slash, ["apps/a/src", "apps/b/src"]);
+    assert_eq!(dirs(r"'apps\*\src'"), slash);
+    assert_eq!(dirs(r"'apps\a\src\'"), ["apps/a/src"]);
 }

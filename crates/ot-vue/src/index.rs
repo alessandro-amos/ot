@@ -325,8 +325,10 @@ impl Index {
     }
 
     fn expand(&self, pattern: &str) -> Result<Vec<PathBuf>, String> {
+        // `\` separates like `/` (a config written on Windows); it is not a glob escape here.
+        let pattern = pattern.replace('\\', "/");
         let pattern = pattern.trim_end_matches('/');
-        if !pattern.contains(['*', '?', '[', '{']) {
+        if !is_glob(pattern) {
             let p = self.root.path().join(pattern);
             return Ok(if p.is_dir() { vec![p] } else { Vec::new() });
         }
@@ -579,10 +581,18 @@ impl Index {
     }
 }
 
+fn is_glob(path: &str) -> bool {
+    path.contains(['*', '?', '[', '{'])
+}
+
 /// Whether a configured path (or glob) stays inside the root: relative, and no `..` that climbs
-/// above it. Wildcard segments count as one level down.
+/// above it. A glob may not use `..` at all: how far a wildcard goes down (`**` may be zero
+/// levels) is unknown, so a later `..` could climb out.
 fn inside_root(path: &str) -> bool {
     if path.starts_with(['/', '\\', '~']) || Path::new(path).is_absolute() || path.contains(':') {
+        return false;
+    }
+    if is_glob(path) && path.split(['/', '\\']).any(|p| p == "..") {
         return false;
     }
     let mut depth = 0usize;
