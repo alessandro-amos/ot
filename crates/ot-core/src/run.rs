@@ -458,4 +458,58 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("output passed"), "{err}");
     }
+
+    /// Whether a process with this id runs, from `tasklist`.
+    #[cfg(windows)]
+    fn alive_on_windows(pid: u32) -> bool {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    }
+
+    /// The Job Object takes the grandchild with it on timeout.
+    #[cfg(windows)]
+    #[test]
+    fn windows_timeout_kills_the_grandchild() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pid");
+        let script = format!(
+            "$p = Start-Process -FilePath ping -ArgumentList '-n','100','127.0.0.1' -PassThru \
+             -WindowStyle Hidden; Set-Content -LiteralPath '{}' -Value $p.Id; Start-Sleep 100",
+            file.display()
+        );
+        let powershell = || {
+            let mut cmd = crate::sys::command("powershell");
+            cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+            cmd
+        };
+        let limits = Limits {
+            timeout: Duration::from_secs(10),
+            cap: 1 << 16,
+        };
+        for merged in [false, true] {
+            let _ = std::fs::remove_file(&file);
+            let err = if merged {
+                block_on(run_merged(powershell(), limits)).unwrap_err()
+            } else {
+                block_on(run(powershell(), limits)).unwrap_err()
+            };
+            assert!(err.contains("timed out"), "{err}");
+            let pid: u32 = std::fs::read_to_string(&file)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while alive_on_windows(pid) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert!(
+                !alive_on_windows(pid),
+                "grandchild {pid} outlived the job (merged: {merged})"
+            );
+        }
+    }
 }
