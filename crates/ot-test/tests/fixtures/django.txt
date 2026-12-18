@@ -1,0 +1,46 @@
+EEF.s
+======================================================================
+ERROR: test_broken (unittest.loader._FailedTest.test_broken)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_broken
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/unittest/loader.py", line 141, in loadTestsFromName
+    module = __import__(module_name)
+  File "/home/dev/shop/orders/tests/test_broken.py", line 1, in <module>
+    import no_such_module_here
+ModuleNotFoundError: No module named 'no_such_module_here'
+
+
+======================================================================
+ERROR: test_errors (orders.tests.test_sample.SampleTests.test_errors)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/dev/shop/orders/tests/test_sample.py", line 13, in test_errors
+    helper({})
+    ~~~~~~^^^^
+  File "/home/dev/shop/orders/tests/test_sample.py", line 5, in helper
+    return x["missing"]
+           ~^^^^^^^^^^^
+KeyError: 'missing'
+
+======================================================================
+FAIL: test_fails (orders.tests.test_sample.SampleTests.test_fails)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/dev/shop/orders/tests/test_sample.py", line 11, in test_fails
+    self.assertEqual({"a": 1}, {"a": 2})
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+AssertionError: {'a': 1} != {'a': 2}
+- {'a': 1}
+?       ^
+
++ {'a': 2}
+?       ^
+
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.001s
+
+FAILED (failures=1, errors=2, skipped=1)
+Found 5 test(s).
+System check identified no issues (0 silenced).

@@ -15,8 +15,8 @@
 //!
 //! Trust: a project file comes with whatever repository is opened, so it is untrusted unless the
 //! global file lists its directory in `trust = ["~/code/app", …]` (like `direnv allow`). Options
-//! that run programs (an external extension's `command`, `lsp` `servers`, the `django`
-//! extension) or reach secrets are honoured only from trusted files; see [`Config::untrusted`].
+//! that run programs (an external extension's `command`, `lsp` `servers`, the `django` and `test`
+//! extensions) or reach secrets are honoured only from trusted files; see [`Config::untrusted`].
 //!
 //! Trust: a project file comes with whatever repository is opened, so extensions that run
 //! commands or reach other machines (secret commands, tunnels) take those options only from the

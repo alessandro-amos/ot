@@ -1,0 +1,64 @@
+   Compiling sample v0.1.0 (/home/dev/sample)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.73s
+     Running unittests src/lib.rs (target/debug/deps/sample-76f3898c1c57b3ab)
+
+running 4 tests
+test tests::slow ... ignored
+test tests::adds ... ok
+test tests::panics ... FAILED
+test tests::wrong ... FAILED
+
+failures:
+
+---- tests::panics stdout ----
+
+thread 'tests::panics' (1234) panicked at src/lib.rs:7:62:
+index out of bounds: the len is 0 but the index is 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tests::wrong stdout ----
+some stdout
+
+thread 'tests::wrong' (1234) panicked at src/lib.rs:6:51:
+assertion `left == right` failed: math is off
+  left: 3
+ right: 4
+
+
+failures:
+    tests::panics
+    tests::wrong
+
+test result: FAILED. 1 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`
+     Running tests/it.rs (target/debug/deps/it-b8f869388e756d70)
+
+running 2 tests
+test integration_ok ... ok
+test integration_bad ... FAILED
+
+failures:
+
+---- integration_bad stdout ----
+
+thread 'integration_bad' (1234) panicked at tests/it.rs:2:32:
+assertion failed: 1 > 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    integration_bad
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--test it`
+   Doc-tests sample
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 2 targets failed:
+    `--lib`
+    `--test it`

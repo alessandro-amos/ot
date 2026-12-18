@@ -50,6 +50,7 @@ as `<ext>_<tool>`; the client turns schemas into TypeScript (`tools.ot.search_gr
 | `lsp` | planned | LSP client (`lsp-types`), lazy server | replaces open-sc `rs_symbols/definition/references/hover/callers`; rust-analyzer, pyright, tsserver by config |
 | `db` | planned | `sqlx` (pg, mysql, sqlite) + `tiberius` (mssql) | port of codemode-tools `db` (see below) |
 | `git` | planned | `gix` | status, changed files → symbols (with `ast`), log, blame |
+| `test` | done | declared suites only (`[ext.test.suites.<name>]`: runner, dir, argv) | structured results (status, counts, failures with file:line), last run on disk; see "bash / rtk" |
 | `run` | planned | declared tasks only | see "bash / rtk" |
 | `docker` | later | docker CLI (as today) or `bollard` | ps / logs / inspect / stats / compose |
 | `py`, `django` | later | `py`: `ruff_python_parser` or `ast`; `django`: keep `django_dump.py` (embedded), run in the project's interpreter | port of codemode-tools |
@@ -70,6 +71,17 @@ No free-form shell in `ot`: it would bypass OpenCode's shell permission prompts 
 Instead `run` exposes **tasks declared in `.ot.toml`** (fixed argv templates with typed params,
 timeout, output filter). `rtk` needs no integration: a task can be `["rtk", "test", "cargo",
 "test", "-p", "{crate}"]`. Shell work that does not need batching stays on OpenCode's `shell` tool.
+
+Tests got their own extension first (`test`, Dec 2026), since they are the task agents run most
+and the one whose log wastes the most tokens. Each suite is a fixed argv with a runner (`django`,
+`pytest`, `vitest`, `cargo`) that picks the parser; the agent adds only labels (checked: never a
+flag, no whitespace). `test_run_write` returns status, counts and the failures (id, kind,
+file:line inside the project, first useful line); `test_failure` gives one traceback from the
+saved run; `test_last` re-reads it. `only_failed` turns the last failures into runner labels and
+`changed` takes labels from a declared argv (e.g. a script mapping the diff to test modules).
+Trusted config only, like `django`. Still open: streaming partial results, keeping the partial
+output of a run that times out, killing a runner's whole process group, more runners (jest,
+go test, nextest) and `run` for non-test tasks.
 
 ## open-sc migration
 
@@ -101,7 +113,8 @@ agents now name `tools.ot.*`; the reviewer agent denies `ot_*_write`.
 2. ✓ `opensc` extension in open-sc; switch open-sc `opencode.json` to `ot`; delete the Python MCP
    server; update docs/skills/agents.
 3. ✓ `ast`, `lsp` (closes the generic half of open-sc).
-4. ✓ `db` (sqlguard tests first), `git`; `run` (tasks from `.ot.toml`) still open.
+4. ✓ `db` (sqlguard tests first), `git`; ✓ `test` (declared suites); `run` (other tasks from
+   `.ot.toml`) still open.
 5. ✓ `docker`, `django`; `py` covered by generic tools (`lsp_source`, `git_changes`, `lsp_*`, an
    `ast_grep` import query). codemode-tools is retired: corpora runs `ot` (Dec 2026).
 - Trust: the global config's `trust = [...]` lists projects whose `.ot.toml` may run programs or

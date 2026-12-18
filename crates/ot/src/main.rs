@@ -100,7 +100,7 @@ async fn gateway() -> Result<Gateway, String> {
 }
 
 /// Options that run programs (an external `command`, `lsp` `servers`) and extensions that run the
-/// project's own code (`django`) must come from a trusted config file, not from a `.ot.toml` that
+/// project's own code (`django`, `test`) must come from a trusted config file, not from a `.ot.toml` that
 /// arrived with the repository.
 fn refuse_untrusted(name: &str, config: &Config) -> Result<(), String> {
     let found = config
@@ -113,7 +113,7 @@ fn refuse_untrusted(name: &str, config: &Config) -> Result<(), String> {
                 .map(|p| (p, "`servers`"))
         })
         .or_else(|| {
-            (name == "django")
+            matches!(name, "django" | "test")
                 .then(|| config.untrusted(name, None))
                 .flatten()
                 .map(|p| (p, "this extension"))
@@ -154,6 +154,41 @@ async fn load(
         "docker" => ot_docker::extension(root.clone(), options),
         #[cfg(feature = "django")]
         "django" => ot_django::extension(root.clone(), options),
+        #[cfg(feature = "test")]
+        "test" => ot_test::extension(root.clone(), options),
         _ => Err("not built into this binary (external extensions need `command`)".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use ot_core::config::Layer;
+
+    use super::*;
+
+    fn config(trusted: bool, ext: &str) -> Config {
+        Config {
+            layers: vec![Layer {
+                path: PathBuf::from("/repo/.ot.toml"),
+                trusted,
+                extensions: [(ext.to_owned(), Options::new())].into_iter().collect(),
+            }],
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn extensions_that_run_project_code_need_a_trusted_file() {
+        for ext in ["django", "test"] {
+            let err = refuse_untrusted(ext, &config(false, ext)).unwrap_err();
+            assert!(
+                err.contains("/repo/.ot.toml") && err.contains("trust = [...]"),
+                "{err}"
+            );
+            assert!(refuse_untrusted(ext, &config(true, ext)).is_ok());
+        }
+        assert!(refuse_untrusted("search", &config(false, "search")).is_ok());
     }
 }

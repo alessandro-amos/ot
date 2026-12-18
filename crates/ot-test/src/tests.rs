@@ -1,0 +1,627 @@
+use std::path::Path;
+
+use super::*;
+
+fn fixture(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    std::fs::read_to_string(path).unwrap()
+}
+
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(f)
+}
+
+fn ids(p: &Parsed) -> Vec<&str> {
+    p.failures.iter().map(|f| f.id.as_str()).collect()
+}
+
+fn saved(id: &str) -> SavedFailure {
+    SavedFailure {
+        failure: Failure {
+            id: id.into(),
+            kind: Kind::Fail,
+            file: None,
+            line: None,
+            message: String::new(),
+        },
+        detail: String::new(),
+    }
+}
+
+#[test]
+fn django_text_output() {
+    let p = parse::django::parse(&fixture("django.txt")).unwrap();
+    assert_eq!(
+        p.counts,
+        Counts {
+            passed: 1,
+            failed: 1,
+            errors: 2,
+            skipped: 1,
+            total: 5
+        }
+    );
+    assert_eq!(
+        ids(&p),
+        [
+            "test_broken",
+            "orders.tests.test_sample.SampleTests.test_errors",
+            "orders.tests.test_sample.SampleTests.test_fails"
+        ]
+    );
+    let [broken, errors, fails] = &p.failures[..] else {
+        panic!()
+    };
+    assert!(broken.module && broken.kind == Kind::Error);
+    assert_eq!(
+        broken.message,
+        "ModuleNotFoundError: No module named 'no_such_module_here'"
+    );
+    assert_eq!(
+        broken.frames.last().unwrap(),
+        &("/home/dev/shop/orders/tests/test_broken.py".to_owned(), 1)
+    );
+    assert_eq!(errors.kind, Kind::Error);
+    assert_eq!(errors.message, "KeyError: 'missing'");
+    assert_eq!(
+        errors.frames.last().unwrap().1,
+        5,
+        "innermost frame: the helper"
+    );
+    assert_eq!(fails.kind, Kind::Fail);
+    assert_eq!(fails.message, "AssertionError: {'a': 1} != {'a': 2}");
+    assert!(fails.detail.starts_with("FAIL: test_fails"));
+    assert!(fails.detail.contains("+ {'a': 2}"));
+}
+
+#[test]
+fn django_parallel_output_with_log_noise() {
+    let p = parse::django::parse(&fixture("django_parallel.txt")).unwrap();
+    assert_eq!(
+        p.counts,
+        Counts {
+            passed: 29,
+            failed: 1,
+            errors: 1,
+            skipped: 1,
+            total: 32
+        }
+    );
+    assert_eq!(p.failures.len(), 2);
+    assert_eq!(
+        p.failures[1].message,
+        "AssertionError: {'a': 1} != {'a': 2}"
+    );
+    let (file, line) = p.failures[1].frames.last().unwrap();
+    assert!(
+        file.ends_with("unittest/case.py") && *line == 732,
+        "outer frames are kept"
+    );
+}
+
+#[test]
+fn django_variants() {
+    let text = "\
+======================================================================
+ERROR: setUpClass (app.tests.Things)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File \"/p/app/tests.py\", line 9, in setUpClass
+    raise RuntimeError('db down')
+RuntimeError: db down
+
+======================================================================
+FAIL: test_old (app.tests.Things)
+----------------------------------------------------------------------
+AssertionError: 1 != 2
+
+----------------------------------------------------------------------
+Ran 0 tests in 0.002s
+
+FAILED (errors=1, failures=1)
+";
+    let p = parse::django::parse(text).unwrap();
+    assert_eq!(ids(&p), ["app.tests.Things", "app.tests.Things.test_old"]);
+    assert_eq!(p.failures[0].message, "RuntimeError: db down");
+    assert_eq!(p.failures[1].message, "AssertionError: 1 != 2");
+    let ok = parse::django::parse("Found 3 test(s).\n...\nRan 3 tests in 0.1s\n\nOK (skipped=1)\n");
+    assert_eq!(
+        ok.unwrap().counts,
+        Counts {
+            passed: 2,
+            skipped: 1,
+            total: 3,
+            ..Counts::default()
+        }
+    );
+    assert!(parse::django::parse("django.db.utils.OperationalError: no db\n").is_none());
+}
+
+#[test]
+fn pytest_text_output() {
+    let p = parse::pytest::parse(&fixture("pytest.txt")).unwrap();
+    assert_eq!(
+        p.counts,
+        Counts {
+            passed: 2,
+            failed: 2,
+            errors: 1,
+            skipped: 1,
+            total: 6
+        }
+    );
+    assert_eq!(
+        ids(&p),
+        [
+            "tests/test_a.py::test_fails",
+            "tests/test_a.py::TestGroup::test_param[2]",
+            "tests/test_a.py::test_fixture_error"
+        ]
+    );
+    let msgs: Vec<&str> = p.failures.iter().map(|f| f.message.as_str()).collect();
+    assert_eq!(
+        msgs,
+        [
+            "AssertionError: assert {'a': 1} == {'a': 2}",
+            "AssertionError: n should be one",
+            "RuntimeError: fixture exploded"
+        ]
+    );
+    assert_eq!(p.failures[1].frames, [("tests/test_a.py".to_owned(), 26)]);
+    assert_eq!(p.failures[2].kind, Kind::Error);
+    assert!(p.failures[0].detail.contains("Differing items"));
+}
+
+#[test]
+fn pytest_collection_error_and_quiet_summary() {
+    let p = parse::pytest::parse(&fixture("pytest_collect.txt")).unwrap();
+    assert_eq!(p.counts.errors, 1);
+    assert_eq!(ids(&p), ["tests/test_broken.py"]);
+    assert_eq!(p.failures[0].kind, Kind::Error);
+    assert_eq!(
+        p.failures[0].message,
+        "ModuleNotFoundError: No module named 'nope_module'"
+    );
+    assert_eq!(p.failures[0].frames.last().unwrap().1, 1);
+    let quiet = parse::pytest::parse("..s\n2 passed, 1 skipped in 0.01s\n").unwrap();
+    assert_eq!((quiet.counts.passed, quiet.counts.total), (2, 3));
+    let none = parse::pytest::parse("=== no tests ran in 0.01s ===\n").unwrap();
+    assert_eq!(none.counts.total, 0);
+    assert!(parse::pytest::parse("ImportError while loading conftest\n").is_none());
+}
+
+#[test]
+fn cargo_text_output() {
+    let p = parse::cargo::parse(&fixture("cargo.txt")).unwrap();
+    assert_eq!(
+        p.counts,
+        Counts {
+            passed: 2,
+            failed: 3,
+            errors: 0,
+            skipped: 1,
+            total: 6
+        }
+    );
+    assert_eq!(
+        ids(&p),
+        ["tests::panics", "tests::wrong", "integration_bad"]
+    );
+    assert_eq!(
+        p.failures[1].message,
+        "assertion `left == right` failed: math is off"
+    );
+    assert_eq!(p.failures[1].frames, [("src/lib.rs".to_owned(), 6)]);
+    assert!(p.failures[1].detail.contains("some stdout"));
+    assert_eq!(p.failures[2].frames, [("tests/it.rs".to_owned(), 2)]);
+    assert!(parse::cargo::parse("error[E0308]: mismatched types\n").is_none());
+    // `-q` prints no `... FAILED` lines; names come from the list after the blocks.
+    let quiet = "running 2 tests\n.F\nfailures:\n\n---- b stdout ----\n\nthread 'b' panicked at \
+                 src/x.rs:3:5:\nnope\n\n\nfailures:\n    b\n\ntest result: FAILED. 1 passed; 1 \
+                 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+    let q = parse::cargo::parse(quiet).unwrap();
+    assert_eq!(ids(&q), ["b"]);
+    assert_eq!(q.failures[0].message, "nope");
+}
+
+#[test]
+fn vitest_json_report() {
+    let p = parse::vitest::parse(&fixture("vitest.json"), Path::new("/home/dev/web")).unwrap();
+    assert_eq!(
+        p.counts,
+        Counts {
+            passed: 2,
+            failed: 2,
+            errors: 1,
+            skipped: 1,
+            total: 6
+        }
+    );
+    assert_eq!(
+        ids(&p),
+        [
+            "src/a.test.js > math > fails",
+            "src/a.test.js > math > throws",
+            "src/broken.test.js"
+        ]
+    );
+    let throws = &p.failures[1];
+    assert_eq!(
+        throws.message,
+        "TypeError: Cannot read properties of undefined (reading 'deep')"
+    );
+    assert_eq!(
+        throws.frames.last().unwrap(),
+        &("/home/dev/web/src/a.test.js".to_owned(), 2),
+        "innermost last"
+    );
+    assert!(!throws.detail.contains("node_modules"));
+    assert_eq!(p.failures[2].kind, Kind::Error);
+    assert!(
+        p.failures[2]
+            .message
+            .starts_with("Cannot find module './nope.js'")
+    );
+    let noisy = format!("some console line\n{}", fixture("vitest.json"));
+    assert!(parse::vitest::parse(&noisy, Path::new("/home/dev/web")).is_some());
+}
+
+#[test]
+fn labels_are_checked() {
+    for good in [
+        "app.tests.T.test_a",
+        "tests/test_a.py::test_x[1-2]",
+        "src/a.test.ts",
+    ] {
+        assert!(check_label(good).is_ok(), "{good}");
+    }
+    for bad in ["", "-k", "--settings=x", "a b", "a\nb", "a\u{0}"] {
+        assert!(check_label(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn runner_flags_and_rerun_labels() {
+    let report = Path::new("/c/report.json");
+    assert_eq!(
+        Runner::Vitest.report_args(report),
+        ["--reporter=json", "--outputFile=/c/report.json"]
+    );
+    let mut argv = vec!["cargo".into(), "test".into(), "--no-fail-fast".into()];
+    Runner::Cargo.failfast(&mut argv);
+    Runner::Cargo.push_labels(&mut argv, &["a::b".into()], true);
+    assert_eq!(argv, ["cargo", "test", "--", "a::b", "--exact"]);
+    let mut argv = vec![
+        "cargo".into(),
+        "test".into(),
+        "--".into(),
+        "--nocapture".into(),
+    ];
+    Runner::Cargo.push_labels(&mut argv, &["x".into()], false);
+    assert_eq!(argv, ["cargo", "test", "--", "--nocapture", "x"]);
+    let mut argv = vec!["manage.py".into()];
+    Runner::Django.failfast(&mut argv);
+    assert_eq!(argv, ["manage.py", "--failfast"]);
+
+    let failed = [
+        saved("src/a.test.ts > math > adds (1+1)"),
+        saved("src/a.test.ts > top"),
+        saved("src/broken.test.ts"),
+    ];
+    assert_eq!(
+        Runner::Vitest.rerun_labels(&failed),
+        [
+            "src/a.test.ts",
+            "src/broken.test.ts",
+            "-t",
+            r"^(?:math adds \(1\+1\)|top)$"
+        ]
+    );
+    let failed = [saved("t.py::a"), saved("t.py::a"), saved("t.py::b")];
+    assert_eq!(Runner::Pytest.rerun_labels(&failed), ["t.py::a", "t.py::b"]);
+}
+
+struct Project {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    cache: PathBuf,
+}
+
+fn project() -> Project {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("proj");
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    std::fs::write(root.join("app/tests.py"), "").unwrap();
+    let cache = tmp.path().join("cache");
+    Project {
+        _tmp: tmp,
+        root,
+        cache,
+    }
+}
+
+fn tests(p: &Project, options: &str) -> Result<Tests, String> {
+    let options: toml::Table = toml::from_str(options).unwrap();
+    Ok(Tests::new(Root::new(&p.root).unwrap(), &options)?.with_cache(p.cache.clone()))
+}
+
+#[test]
+fn config_is_checked() {
+    let p = project();
+    let err = |o: &str| tests(&p, o).err().unwrap();
+    assert!(
+        err("[suites.a]\nrunner = \"django\"\ncommand = [\"x\"]\ndir = \"..\"\n")
+            .contains("inside the project")
+    );
+    assert!(err("[suites.a]\ncommand = [\"x\"]\n").contains("`runner` is required"));
+    assert!(err("[suites.a]\nrunner = \"jest\"\ncommand = [\"x\"]\n").contains("unknown runner"));
+    assert!(err("[suites.a]\nrunner = \"cargo\"\ncommand = \"cargo test\"\n").contains("no shell"));
+    assert!(
+        err("[suites.a]\nrunner = \"cargo\"\ncommand = [\"x\"]\nshell = true\n")
+            .contains("unknown option `shell`")
+    );
+    assert!(err("other = 1\n").contains("unknown option `other`"));
+    let t = tests(
+        &p,
+        "[suites.api]\nrunner = \"django\"\ndir = \"app\"\ncommand = [\"python3\", \"manage.py\", \
+         \"test\"]\ndescription = \"backend\"\nchanged = [\"x\"]\n",
+    )
+    .unwrap();
+    let page = t.list_suites(SuitesArgs::default());
+    let s = &page.items[0];
+    assert_eq!(
+        (
+            s.name.as_str(),
+            s.dir.as_str(),
+            s.command.as_str(),
+            s.changed
+        ),
+        ("api", "app", "python3 manage.py test", true)
+    );
+}
+
+/// A stand-in for `manage.py test`: prints its arguments, then a failure in `app/tests.py`.
+const FAKE_DJANGO: &str = r#"
+[suites.api]
+runner = "django"
+command = ["sh", "-c", """
+echo "args:$*"
+cat <<EOF
+======================================================================
+FAIL: test_a (app.tests.T.test_a)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "$PWD/app/tests.py", line 7, in test_a
+    self.assertTrue(False)
+AssertionError: False is not true
+
+----------------------------------------------------------------------
+Ran 2 tests in 0.010s
+
+FAILED (failures=1)
+EOF
+exit 1
+""", "sh"]
+changed = ["sh", "-c", "echo app.tests.T.test_a app.tests.U"]
+env = { EXTRA = "1" }
+
+[suites.slow]
+runner = "django"
+command = ["sleep", "5"]
+
+[suites.broken]
+runner = "cargo"
+command = ["sh", "-c", "echo 'error[E0425]: cannot find value'; exit 101"]
+
+[suites.missing]
+runner = "pytest"
+command = ["ot-no-such-test-runner"]
+"#;
+
+fn log(p: &Project, suite: &str) -> String {
+    std::fs::read_to_string(p.cache.join(suite).join("last.log")).unwrap()
+}
+
+#[test]
+fn runs_parses_saves_and_reruns() {
+    let p = project();
+    let t = tests(&p, FAKE_DJANGO).unwrap();
+    let run = |args: RunArgs| block_on(t.run_suite(args));
+    let api = || Some("api".to_owned());
+
+    let r = run(RunArgs {
+        suite: api(),
+        failfast: Some(true),
+        ..RunArgs::default()
+    })
+    .unwrap();
+    assert_eq!(r.status, Status::Failed);
+    assert_eq!(
+        (r.counts.passed, r.counts.failed, r.counts.total),
+        (1, 1, 2)
+    );
+    assert_eq!(r.failures[0].id, "app.tests.T.test_a");
+    assert_eq!(r.failures[0].file.as_deref(), Some("app/tests.py"));
+    assert_eq!(r.failures[0].line, Some(7));
+    assert_eq!(r.failures[0].message, "AssertionError: False is not true");
+    assert!(r.tail.is_none() && r.labels.is_empty());
+    assert!(log(&p, "api").starts_with("args:--failfast\n"));
+
+    let last = t.last_run(LastArgs::default().with_suite("api")).unwrap();
+    assert_eq!(last, r);
+    let detail = t
+        .failure_detail(FailureArgs {
+            suite: api(),
+            id: Some("app.tests.T.test_a".into()),
+            lines: Some(2),
+            ..FailureArgs::default()
+        })
+        .unwrap();
+    assert_eq!(
+        detail.text,
+        "    self.assertTrue(False)\nAssertionError: False is not true"
+    );
+    assert_eq!(detail.omitted_lines, Some(3));
+    let whole = t
+        .failure_detail(FailureArgs {
+            suite: api(),
+            lines: Some(0),
+            ..FailureArgs::default()
+        })
+        .unwrap();
+    assert!(
+        whole.text.contains("  File \"app/tests.py\", line 7"),
+        "{}",
+        whole.text
+    );
+    assert!(
+        t.failure_detail(FailureArgs {
+            suite: api(),
+            index: Some(4),
+            ..FailureArgs::default()
+        })
+        .is_err()
+    );
+
+    let r = run(RunArgs {
+        suite: api(),
+        only_failed: Some(true),
+        ..RunArgs::default()
+    })
+    .unwrap();
+    assert_eq!(r.labels, ["app.tests.T.test_a"]);
+    assert!(log(&p, "api").starts_with("args:app.tests.T.test_a\n"));
+
+    let r = run(RunArgs {
+        suite: api(),
+        changed: Some(true),
+        ..RunArgs::default()
+    })
+    .unwrap();
+    assert_eq!(r.labels, ["app.tests.T.test_a", "app.tests.U"]);
+
+    let r = run(RunArgs {
+        suite: api(),
+        labels: Some(OneOrMany::Many(vec!["app.tests".into(), "other".into()])),
+        max_failures: Some(0),
+        ..RunArgs::default()
+    })
+    .unwrap();
+    assert!(r.failures.is_empty() && r.more_failures == Some(1));
+    assert!(log(&p, "api").starts_with("args:app.tests other\n"));
+}
+
+#[test]
+fn bad_run_args_are_refused() {
+    let p = project();
+    let t = tests(&p, FAKE_DJANGO).unwrap();
+    let run = |args: RunArgs| block_on(t.run_suite(args));
+    let api = || Some("api".to_owned());
+    for bad in [
+        RunArgs {
+            suite: api(),
+            labels: Some(OneOrMany::One("--settings=evil".into())),
+            ..RunArgs::default()
+        },
+        RunArgs {
+            suite: api(),
+            labels: Some(OneOrMany::One("a; rm -rf /".into())),
+            ..RunArgs::default()
+        },
+        RunArgs {
+            suite: api(),
+            labels: Some(OneOrMany::One("a".into())),
+            changed: Some(true),
+            ..RunArgs::default()
+        },
+        RunArgs::default(),
+    ] {
+        assert!(run(bad).is_err());
+    }
+}
+
+#[test]
+fn timeouts_errors_and_missing_programs() {
+    let p = project();
+    let t = tests(&p, FAKE_DJANGO).unwrap();
+    let run = |suite: &str, timeout_sec| {
+        block_on(t.run_suite(RunArgs {
+            suite: Some(suite.into()),
+            timeout_sec,
+            ..RunArgs::default()
+        }))
+        .unwrap()
+    };
+    let slow = run("slow", Some(1));
+    assert_eq!(slow.status, Status::Timeout, "{slow:?}");
+    let broken = run("broken", None);
+    assert_eq!(broken.status, Status::Error);
+    assert!(broken.tail.unwrap().contains("error[E0425]"));
+    let missing = run("missing", None);
+    assert_eq!(missing.status, Status::Error);
+    assert!(missing.message.unwrap().contains("not found in PATH"));
+    let only = block_on(t.run_suite(RunArgs {
+        suite: Some("broken".into()),
+        only_failed: Some(true),
+        ..RunArgs::default()
+    }))
+    .unwrap();
+    assert_eq!(only.status, Status::NoTests);
+}
+
+/// A real `cargo test` on a two-test crate.
+#[test]
+fn real_cargo_project() {
+    let p = project();
+    let krate = p.root.join("krate");
+    std::fs::create_dir_all(krate.join("src")).unwrap();
+    std::fs::write(
+        krate.join("Cargo.toml"),
+        "[package]\nname = \"krate\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        krate.join("src/lib.rs"),
+        "#[test] fn good() {}\n#[test] fn bad() { assert_eq!(1, 2, \"one is not two\"); }\n",
+    )
+    .unwrap();
+    let target = p.root.join("target-dir");
+    let t = tests(
+        &p,
+        &format!(
+            "[suites.rs]\nrunner = \"cargo\"\ndir = \"krate\"\ncommand = [\"cargo\", \"test\", \
+             \"--offline\"]\nenv = {{ CARGO_TARGET_DIR = {target:?} }}\n"
+        ),
+    )
+    .unwrap();
+    let r = block_on(t.run_suite(RunArgs::default())).unwrap();
+    assert_eq!(r.status, Status::Failed, "{r:?}");
+    assert_eq!((r.counts.passed, r.counts.failed), (1, 1));
+    assert_eq!(r.failures[0].id, "bad");
+    assert_eq!(r.failures[0].file.as_deref(), Some("krate/src/lib.rs"));
+    assert_eq!(r.failures[0].line, Some(2));
+    assert!(r.failures[0].message.contains("one is not two"));
+    let again = block_on(t.run_suite(RunArgs {
+        only_failed: Some(true),
+        ..RunArgs::default()
+    }))
+    .unwrap();
+    assert_eq!(
+        (again.counts.total, again.counts.failed),
+        (1, 1),
+        "{again:?}"
+    );
+}
+
+impl LastArgs {
+    fn with_suite(mut self, s: &str) -> Self {
+        self.suite = Some(s.into());
+        self
+    }
+}

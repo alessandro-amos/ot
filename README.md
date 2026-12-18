@@ -15,7 +15,7 @@ Tools are published as `tools.ot.<extension>_<tool>`:
 | `db` | `db_connections`, `db_databases`, `db_tables`, `db_describe`, `db_find_columns`, `db_query`, `db_explain`, `db_server`, `db_tunnels` | guarded SQL: read-only by default, one statement per call, tiers, tunnels, audit log |
 | `docker` | `docker_ps`, `docker_logs`, `docker_inspect`, `docker_stats`, `docker_compose` | read-only container views, logs filtered by level, secrets masked |
 | `django` | `django_projects`, `django_overview`, `django_models`, `django_urls`, `django_settings`, `django_commands`, `django_migrations` | the app registry, introspected in the project's own interpreter |
-| `test` | `test_suites`, `test_run`, `test_last`, `test_failure` | run a declared suite and get passed/failed counts and the failures, not the log |
+| `test` | `test_suites`, `test_run_write`, `test_last`, `test_failure` | run a declared suite (django, pytest, vitest, cargo) and get counts and the failures with file:line, not the log |
 | `vue` | `vue_components`, `vue_component`, `vue_check` | find the design-system component to use, its props and real usages; flag hand-written UI |
 
 `ot tools` prints every tool with its schema.

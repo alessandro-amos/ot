@@ -1,0 +1,75 @@
+Using existing test database for alias 'default'...
+Using existing clone for alias 'default'...
+Using existing clone for alias 'default'...
+Found 32 test(s).
+System check identified no issues (0 silenced).
+WARNING 2026-12-18 09:37:01,856 django.request Not Found: /missing/
+/home/dev/shop/.venv/lib/python3.13/site-packages/django/core/handlers/base.py:61: UserWarning: No directory at: /home/dev/shop/staticfiles/
+  mw_instance = middleware(adapted_handler)
+/home/dev/shop/.venv/lib/python3.13/site-packages/django/core/handlers/base.py:61: UserWarning: No directory at: /home/dev/shop/staticfiles/
+  mw_instance = middleware(adapted_handler)
+/home/dev/shop/.venv/lib/python3.13/site-packages/django/core/handlers/base.py:61: UserWarning: No directory at: /home/dev/shop/staticfiles/
+  mw_instance = middleware(adapted_handler)
+/home/dev/shop/.venv/lib/python3.13/site-packages/django/core/handlers/base.py:61: UserWarning: No directory at: /home/dev/shop/staticfiles/
+  mw_instance = middleware(adapted_handler)
+....EF.sWARNING 2026-12-18 09:37:02,225 orders.api upstream did not answer
+........................
+======================================================================
+ERROR: test_errors (orders.tests.test_sample.SampleTests.test_errors)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/unittest/case.py", line 58, in testPartExecutor
+    yield
+  File "/usr/lib/python3.13/unittest/case.py", line 651, in run
+    self._callTestMethod(testMethod)
+    
+  File "/usr/lib/python3.13/unittest/case.py", line 606, in _callTestMethod
+    if method() is not None:
+    ^^^^^^^^^^^^^^^
+  File "/home/dev/shop/orders/tests/test_sample.py", line 13, in test_errors
+    helper({})
+    ~~~~~~^^^^
+  File "/home/dev/shop/orders/tests/test_sample.py", line 5, in helper
+    return x["missing"]
+      ^^^^^^^^^^^^^^^^^
+KeyError: 'missing'
+
+======================================================================
+FAIL: test_fails (orders.tests.test_sample.SampleTests.test_fails)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/unittest/case.py", line 58, in testPartExecutor
+    yield
+  File "/usr/lib/python3.13/unittest/case.py", line 651, in run
+    self._callTestMethod(testMethod)
+    
+  File "/usr/lib/python3.13/unittest/case.py", line 606, in _callTestMethod
+    if method() is not None:
+    ^^^^^^^^^^^^^^^
+  File "/home/dev/shop/orders/tests/test_sample.py", line 11, in test_fails
+    self.assertEqual({"a": 1}, {"a": 2})
+    ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.13/unittest/case.py", line 907, in assertEqual
+    assertion_func(first, second, msg=msg)
+    ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.13/unittest/case.py", line 1206, in assertDictEqual
+    self.fail(self._formatMessage(msg, standardMsg))
+    ^^^^^^^^^^^
+  File "/usr/lib/python3.13/unittest/case.py", line 732, in fail
+    raise self.failureException(msg)
+    ^^^^^^^^^^^^^^^
+AssertionError: {'a': 1} != {'a': 2}
+- {'a': 1}
+?       ^
+
++ {'a': 2}
+?       ^
+
+
+----------------------------------------------------------------------
+Ran 32 tests in 3.168s
+
+FAILED (failures=1, errors=1, skipped=1)
+Preserving test database for alias 'default'...
+Preserving test database for alias 'default'...
+Preserving test database for alias 'default'...

@@ -1,0 +1,44 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.15.2, pytest-9.2.0, pluggy-1.7.0
+rootdir: /home/dev/lib
+collected 6 items
+
+tests/test_a.py .FEs.F                                                   [100%]
+
+==================================== ERRORS ====================================
+_____________________ ERROR at setup of test_fixture_error _____________________
+
+    @pytest.fixture
+    def broken():
+>       raise RuntimeError("fixture exploded")
+E       RuntimeError: fixture exploded
+
+tests/test_a.py:14: RuntimeError
+=================================== FAILURES ===================================
+__________________________________ test_fails __________________________________
+
+    def test_fails():
+>       assert {"a": 1} == {"a": 2}
+E       AssertionError: assert {'a': 1} == {'a': 2}
+E         
+E         Differing items:
+E         {'a': 1} != {'a': 2}
+E         Use -v to get more diff
+
+tests/test_a.py:10: AssertionError
+___________________________ TestGroup.test_param[2] ____________________________
+
+self = <test_a.TestGroup object at 0x10be51450>, n = 2
+
+    @pytest.mark.parametrize("n", [1, 2])
+    def test_param(self, n):
+>       assert n == 1, "n should be one"
+E       AssertionError: n should be one
+E       assert 2 == 1
+
+tests/test_a.py:26: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_a.py::test_fails - AssertionError: assert {'a': 1} == {'a': 2}
+FAILED tests/test_a.py::TestGroup::test_param[2] - AssertionError: n should b...
+ERROR tests/test_a.py::test_fixture_error - RuntimeError: fixture exploded
+=============== 2 failed, 2 passed, 1 skipped, 1 error in 0.02s ================

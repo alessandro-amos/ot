@@ -1627,6 +1627,7 @@ dependencies = [
  "ot-git",
  "ot-lsp",
  "ot-search",
+ "ot-test",
  "rmcp",
  "serde_json",
  "tokio",
@@ -1641,6 +1642,21 @@ dependencies = [
  "ignore",
  "ot-core",
  "rayon",
+ "rmcp",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "ot-test"
+version = "0.1.0"
+dependencies = [
+ "ot-core",
+ "regex",
  "rmcp",
  "schemars",
  "serde",
