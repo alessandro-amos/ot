@@ -3,6 +3,7 @@ name = "ot-core"
 description = "Shared plumbing for ot: MCP gateway, extensions, paged results, compact schemas, config."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

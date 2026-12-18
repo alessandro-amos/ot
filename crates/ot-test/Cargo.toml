@@ -3,6 +3,7 @@ name = "ot-test"
 description = "ot extension: run a project's declared test suites and return structured results (counts, failures with file:line) instead of logs."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
