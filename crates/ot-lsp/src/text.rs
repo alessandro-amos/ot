@@ -15,12 +15,22 @@ pub const DETAIL: usize = 120;
 /// Chars kept in a hover.
 pub const HOVER: usize = 1500;
 
-/// `file://` URI of an absolute path (percent-encoded, `/` kept).
+/// `file://` URI of an absolute path (percent-encoded, `/` kept; on Windows `C:\a` →
+/// `file:///C:/a`).
 #[must_use]
 pub fn path_to_uri(path: &Path) -> String {
     let mut uri = String::from("file://");
-    for &b in path.to_string_lossy().as_bytes() {
-        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+    let text = ot_core::sys::slash(path);
+    let keep: &[u8] = if cfg!(windows) {
+        if !text.starts_with('/') {
+            uri.push('/');
+        }
+        b"/-._~:"
+    } else {
+        b"/-._~"
+    };
+    for &b in text.as_bytes() {
+        if b.is_ascii_alphanumeric() || keep.contains(&b) {
             uri.push(char::from(b));
         } else {
             let _ = write!(uri, "%{b:02X}");
@@ -49,7 +59,22 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
             i += 1;
         }
     }
-    Some(PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
+    let path = String::from_utf8_lossy(&out).into_owned();
+    Some(PathBuf::from(windows_path(path)))
+}
+
+/// `/c:/a/b` → `C:\a\b` on Windows (the drive upper-cased, as canonical paths have it).
+fn windows_path(path: String) -> String {
+    if !cfg!(windows) {
+        return path;
+    }
+    let b = path.as_bytes();
+    if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+        let drive = char::from(b[1].to_ascii_uppercase());
+        format!("{drive}{}", &path[2..]).replace('/', "\\")
+    } else {
+        path.replace('/', "\\")
+    }
 }
 
 /// UTF-16 offset of 1-based character column `col` in `line` (past the end clamps to the end).

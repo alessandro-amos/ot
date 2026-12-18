@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -118,7 +118,7 @@ impl Connection {
         configuration: impl Fn(Option<&str>) -> Value + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let (program, rest) = argv.split_first().ok_or("empty language server command")?;
-        let mut child = Command::new(program)
+        let mut child = ot_core::sys::std_command(program)
             .args(rest)
             .current_dir(cwd)
             .stdin(Stdio::piped())
