@@ -1,0 +1,23 @@
+[package]
+name = "ot-git"
+description = "ot extension: read-only git (changes mapped to symbols, status, log) through the git CLI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ot-core.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "process", "io-util", "time"] }
+ast-grep-core = "0.51"
+ast-grep-language = "0.51"
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "process", "io-util", "time", "macros"] }
+
+[lints]
+workspace = true
