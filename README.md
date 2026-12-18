@@ -82,6 +82,29 @@ first needed, so 40-odd tools cost no context up front). Differences from OpenCo
   `db_tunnel_close_write` and `test_run_write` exist whenever their extension is on.)
 - Results over `MAX_MCP_OUTPUT_TOKENS` (25k by default) are cut by Claude Code; lower `limit`.
 
+## Windows
+
+Native Windows (`x86_64-pc-windows-msvc`) is supported.
+
+- Build: install Rust with `rustup-init.exe` and the Visual Studio Build Tools with the "Desktop
+  development with C++" workload (MSVC and the Windows SDK; the tree-sitter grammars are C). Then
+  the same `cargo install` as above; the binary is `ot.exe`.
+- Config: `%USERPROFILE%\.config\ot\config.toml` (the same `~/.config/ot/config.toml` as
+  elsewhere, with `~` = `%HOME%` if set, else `%USERPROFILE%`; `$XDG_CONFIG_HOME` and `$OT_CONFIG`
+  still win). Caches go to `~/.cache/ot`, tunnel state to `~/.local/state/ot`. `~/` in `trust`
+  and db paths expands the same way.
+- Programs are looked up in `PATH` with `PATHEXT`, so npm's `.cmd` shims
+  (`typescript-language-server.cmd`, `pyright-langserver.cmd`, `npx.cmd`) work as plain names;
+  arguments to `.cmd`/`.bat` files are escaped by Rust's standard library (or refused).
+- django uses `.venv\Scripts\python.exe` when present, else `uv run`, else `python`.
+- Test runs and other subprocesses run in a Job Object: a timeout kills the whole process tree.
+- Paths in results are root-relative with `/`.
+
+Limits: `keychain:` secrets are Unix-only (use `env:`, `file:` or `cmd:`, which runs through
+`cmd.exe`); deny patterns ignore case on Windows. db tunnels (`ssh -N -L`, `kubectl
+port-forward`) work with the OpenSSH client that ships with Windows. Symlink and `sh`-based tests
+run on Unix only; CI builds and tests Linux, macOS and Windows.
+
 ## Configure
 
 Two files are merged: the **global** one (`~/.config/ot/config.toml`, or `$OT_CONFIG`) and the nearest
