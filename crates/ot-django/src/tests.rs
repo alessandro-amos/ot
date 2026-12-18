@@ -538,7 +538,11 @@ print(json.dumps({
 }))
 "#;
     let names = SecretNames::new(&["*_HOOK"]).unwrap();
-    let Ok(out) = std::process::Command::new("python3")
+    let Some(python) = python() else {
+        eprintln!("python not found: skipped");
+        return;
+    };
+    let Ok(out) = std::process::Command::new(python)
         .args(["-I", "-c", code])
         .arg(&script)
         .env(
@@ -571,7 +575,7 @@ print(json.dumps({
     );
     assert_eq!(v["plain"], "UTC");
     assert_eq!(v["nested_pt"]["erp"]["usuario"], "u");
-    let fail_closed = std::process::Command::new("python3")
+    let fail_closed = std::process::Command::new(python)
         .args(["-I", "-c", code])
         .arg(&script)
         .env_remove("OT_SECRET_NAMES")
@@ -594,4 +598,23 @@ fn secret_patterns_option() {
         let opts: Options = bad.parse().unwrap();
         assert!(Django::new(root.clone(), &opts).is_err(), "{bad}");
     }
+}
+
+/// A working Python: `python` on Windows (`python3` there may be the Microsoft Store stub, which
+/// exits 9009), `python3` elsewhere; `None` when `--version` fails.
+fn python() -> Option<&'static str> {
+    let name = if cfg!(windows) { "python" } else { "python3" };
+    std::process::Command::new(name)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+        .then_some(name)
+}
+
+#[test]
+fn introspection_env_and_names() {
+    assert!(crate::project::PYTHON_ENV.contains(&("PYTHONUTF8", "1")));
+    let script = include_str!("django_dump.py");
+    assert!(script.contains("OT_SKIP_MIGRATIONS"));
+    assert!(!script.contains("CMT_"));
 }

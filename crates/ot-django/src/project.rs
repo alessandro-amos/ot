@@ -10,6 +10,10 @@ use regex::Regex;
 use crate::dump::{self, Doc};
 use ot_core::run::{self, Limits};
 
+/// Environment of the introspection: no `.pyc` files in the project, and UTF-8 on stdout whatever
+/// the console code page (Windows' default would break non-ASCII names in the dump).
+pub const PYTHON_ENV: &[(&str, &str)] = &[("PYTHONDONTWRITEBYTECODE", "1"), ("PYTHONUTF8", "1")];
+
 /// The script, run inside each project's interpreter.
 pub const DUMP_SCRIPT: &str = include_str!("django_dump.py");
 
@@ -146,7 +150,7 @@ impl Project {
         cmd.args(&argv[1..])
             .arg(script)
             .current_dir(&self.path)
-            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .envs(PYTHON_ENV.iter().copied())
             .env("OT_SECRET_NAMES", secret_names)
             .env_remove("VIRTUAL_ENV");
         if let Some(settings) = &self.settings {

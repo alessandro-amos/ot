@@ -177,7 +177,7 @@ def dump_urls():
                     confs.append(h.urlconf)
         except Exception:
             pass
-    extra = os.environ.get("CMT_EXTRA_URLCONFS", "")
+    extra = os.environ.get("OT_EXTRA_URLCONFS", "")
     confs += [c for c in extra.split(",") if c and c not in confs]
     out = []
     for c in confs:
@@ -335,7 +335,7 @@ def main():
             "installed_apps": list(settings.INSTALLED_APPS),
             "models": section(dump_models),
             "urls": section(dump_urls),
-            "migrations": section(dump_migrations) if os.environ.get("CMT_SKIP_MIGRATIONS") != "1" else {"skipped": True},
+            "migrations": section(dump_migrations) if os.environ.get("OT_SKIP_MIGRATIONS") != "1" else {"skipped": True},
             "settings": section(dump_settings),
             "commands": section(dump_commands),
         }
