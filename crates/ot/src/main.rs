@@ -156,6 +156,8 @@ async fn load(
         "django" => ot_django::extension(root.clone(), options),
         #[cfg(feature = "test")]
         "test" => ot_test::extension(root.clone(), options),
+        #[cfg(feature = "vue")]
+        "vue" => ot_vue::extension(root.clone(), options),
         _ => Err("not built into this binary (external extensions need `command`)".into()),
     }
 }

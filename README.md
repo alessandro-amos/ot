@@ -16,7 +16,7 @@ Tools are published as `tools.ot.<extension>_<tool>`:
 | `docker` | `docker_ps`, `docker_logs`, `docker_inspect`, `docker_stats`, `docker_compose` | read-only container views, logs filtered by level, secrets masked |
 | `django` | `django_projects`, `django_overview`, `django_models`, `django_urls`, `django_settings`, `django_commands`, `django_migrations` | the app registry, introspected in the project's own interpreter |
 | `test` | `test_suites`, `test_run_write`, `test_last`, `test_failure` | run a declared suite (django, pytest, vitest, cargo) and get counts and the failures with file:line, not the log |
-| `vue` | `vue_components`, `vue_component`, `vue_check` | find the design-system component to use, its props and real usages; flag hand-written UI |
+| `vue` | `vue_components`, `vue_component`, `vue_check`, `vue_where` | find the design-system component to use, its props and real usages; flag hand-written UI (raw elements, hex colors, Tailwind arbitrary values, visual inline styles) |
 
 `ot tools` prints every tool with its schema.
 
@@ -108,6 +108,10 @@ command = ["uv", "run", "python", "manage.py", "test", "--noinput", "--keepdb"]
 libraries = [{ dir = "packages/ui/src/components", import = "@acme/ui/components", name = "ui" }]
 apps = ["apps/*/src"]
 replace = { button = "Button", input = "TextInput", select = "Select", textarea = "Textarea" }
+# named = true when the library exports components from a barrel (import { Button } from '…');
+# `import` may be a list (first shown, all recognized as the same library).
+check = ["native", "hex", "arbitrary", "inline-style"]   # default: all
+ignore = ["**/__tests__/**", "**/*.test.ts"]
 ```
 
 ### Global `~/.config/ot/config.toml` (yours, never committed)

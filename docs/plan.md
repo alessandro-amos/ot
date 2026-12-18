@@ -52,8 +52,23 @@ as `<ext>_<tool>`; the client turns schemas into TypeScript (`tools.ot.search_gr
 | `git` | planned | `gix` | status, changed files → symbols (with `ast`), log, blame |
 | `test` | done | declared suites only (`[ext.test.suites.<name>]`: runner, dir, argv) | structured results (status, counts, failures with file:line), last run on disk; see "bash / rtk" |
 | `run` | planned | declared tasks only | see "bash / rtk" |
+| `vue` | done | tree-sitter TypeScript (via `ast-grep-core`) + a template tag scanner, in-process, cached by mtime | component libraries from `.ot.toml`: list/rank, API (props, emits, slots, models, expose, one relative import followed), real uses as examples, `check` for raw UI; see "vue" |
 | `docker` | later | docker CLI (as today) or `bollard` | ps / logs / inspect / stats / compose |
 | `py`, `django` | later | `py`: `ruff_python_parser` or `ast`; `django`: keep `django_dump.py` (embedded), run in the project's interpreter | port of codemode-tools |
+
+### vue (design system first)
+
+Agents building screens write `<button class=…>`, hex colors and `w-[320px]` because they do not
+know what the project's component library has. `vue_components` makes the right component cheap to
+find (ranked by a regex over name, summary, props and path; most-used first), `vue_component` gives
+its API and up to three real uses chosen to show different props, `vue_check` flags raw UI with
+the component and import line to use instead, `vue_where` lists every use. Libraries are declared
+(`dir` + import path, `named` for barrels), never guessed. A use counts only when the app file
+imports the component from its library (by named import, path or relative file) and writes its
+tag; globally registered components are not counted. Read-only: nothing runs, the deny list
+applies. 555 components in a real monorepo (two libraries, six apps): `vue_components` ~0.2 s
+cold, ~0.1 s warm. Open: following types from packages (`Omit<…>`, `ExtractPropTypes`), TSX
+components, per-file exceptions for `check` (today: `ignore` globs or a `rules` subset).
 
 ### db (port of codemode-tools `db_server.py` + `sqlguard.py`)
 
@@ -117,5 +132,6 @@ agents now name `tools.ot.*`; the reviewer agent denies `ot_*_write`.
    `.ot.toml`) still open.
 5. ✓ `docker`, `django`; `py` covered by generic tools (`lsp_source`, `git_changes`, `lsp_*`, an
    `ast_grep` import query). codemode-tools is retired: corpora runs `ot` (Dec 2026).
+6. ✓ `vue` (component libraries, API, examples, raw-UI check).
 - Trust: the global config's `trust = [...]` lists projects whose `.ot.toml` may run programs or
   use secrets; untrusted project files can only lower privileges.
