@@ -1616,7 +1616,11 @@ version = "0.1.0"
 dependencies = [
  "ot-ast",
  "ot-core",
+ "ot-db",
+ "ot-django",
+ "ot-docker",
  "ot-external",
+ "ot-git",
  "ot-lsp",
  "ot-search",
  "rmcp",

@@ -10,10 +10,14 @@ name = "ot"
 path = "src/main.rs"
 
 [features]
-default = ["search", "ast", "lsp"]
+default = ["search", "ast", "lsp", "git", "db", "docker", "django"]
 search = ["dep:ot-search"]
 ast = ["dep:ot-ast"]
 lsp = ["dep:ot-lsp"]
+git = ["dep:ot-git"]
+db = ["dep:ot-db"]
+docker = ["dep:ot-docker"]
+django = ["dep:ot-django"]
 
 [dependencies]
 ot-core.workspace = true
@@ -21,6 +25,10 @@ ot-external.workspace = true
 ot-search = { workspace = true, optional = true }
 ot-ast = { workspace = true, optional = true }
 ot-lsp = { workspace = true, optional = true }
+ot-git = { workspace = true, optional = true }
+ot-db = { workspace = true, optional = true }
+ot-docker = { workspace = true, optional = true }
+ot-django = { workspace = true, optional = true }
 rmcp.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

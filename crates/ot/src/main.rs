@@ -18,7 +18,7 @@ use rmcp::ServiceExt;
 use rmcp::transport::stdio;
 
 /// Extensions enabled when no config file exists anywhere.
-const DEFAULT_EXTENSIONS: &[&str] = &["search", "ast", "lsp"];
+const DEFAULT_EXTENSIONS: &[&str] = &["search", "ast", "lsp", "git"];
 
 fn main() -> ExitCode {
     let cmd = std::env::args().nth(1);
@@ -74,21 +74,24 @@ async fn gateway() -> Result<Gateway, String> {
     // passes the service's `/`).
     let cwd = std::env::current_dir().map_err(|e| format!("working directory: {e}"))?;
     let mut root = Root::new(&cwd).map_err(|e| format!("{}: {e}", cwd.display()))?;
-    let enabled = match Config::load(&cwd).map_err(|e| e.to_string())? {
+    let config = match Config::load(&cwd).map_err(|e| e.to_string())? {
         Some(config) => {
             if let Some(deny) = &config.deny {
                 root = root.with_deny(deny)?;
             }
-            config.extensions
+            config
         }
-        None => DEFAULT_EXTENSIONS
-            .iter()
-            .map(|n| ((*n).to_owned(), Options::new()))
-            .collect(),
+        None => Config {
+            extensions: DEFAULT_EXTENSIONS
+                .iter()
+                .map(|n| ((*n).to_owned(), Options::new()))
+                .collect(),
+            ..Config::default()
+        },
     };
     let mut extensions = Vec::new();
-    for (name, options) in &enabled {
-        match load(name, &root, options).await {
+    for (name, options) in &config.extensions {
+        match load(name, &root, options, &config).await {
             Ok(ext) => extensions.push((name.clone(), ext)),
             Err(e) => eprintln!("ot: extension `{name}` skipped: {e}"),
         }
@@ -96,11 +99,13 @@ async fn gateway() -> Result<Gateway, String> {
     Gateway::new(extensions).map_err(|e| e.to_string())
 }
 
-#[cfg_attr(
-    not(any(feature = "search", feature = "ast", feature = "lsp")),
-    allow(unused_variables)
-)]
-async fn load(name: &str, root: &Root, options: &Options) -> Result<Arc<dyn Extension>, String> {
+#[allow(unused_variables)] // which arguments are used depends on the enabled features
+async fn load(
+    name: &str,
+    root: &Root,
+    options: &Options,
+    config: &Config,
+) -> Result<Arc<dyn Extension>, String> {
     if options.contains_key("command") {
         return ot_external::extension(name, root, options).await;
     }
@@ -111,6 +116,15 @@ async fn load(name: &str, root: &Root, options: &Options) -> Result<Arc<dyn Exte
         "ast" => ot_ast::extension(root.clone(), options),
         #[cfg(feature = "lsp")]
         "lsp" => ot_lsp::extension(root.clone(), options),
+        #[cfg(feature = "git")]
+        "git" => ot_git::extension(root.clone(), options),
+        // Connections merge across config files with a trust rule, so `db` reads every layer.
+        #[cfg(feature = "db")]
+        "db" => ot_db::extension(config),
+        #[cfg(feature = "docker")]
+        "docker" => ot_docker::extension(root.clone(), options),
+        #[cfg(feature = "django")]
+        "django" => ot_django::extension(root.clone(), options),
         _ => Err("not built into this binary (external extensions need `command`)".into()),
     }
 }
