@@ -120,10 +120,15 @@ pub async fn git(dir: &Path, args: &[&str], cap: usize) -> Result<Vec<u8>, Strin
     } else {
         let what = args.first().copied().unwrap_or("git");
         let msg = out.stderr.lines().take(3).collect::<Vec<_>>().join("; ");
+        let hint = if msg.contains("not a git repository") {
+            "; pass `repo`, a repository under the root"
+        } else {
+            ""
+        };
         Err(if msg.is_empty() {
             format!("git {what} failed")
         } else {
-            format!("git {what}: {msg}")
+            format!("git {what}: {msg}{hint}")
         })
     }
 }
@@ -247,14 +252,15 @@ pub async fn resolve(dir: &Path, rev: &str) -> Result<Option<String>, String> {
     Ok((out.ok && !sha.is_empty()).then_some(sha))
 }
 
-/// Pathspecs from the agent, after `--` (so never options); none = the root itself, which also
-/// keeps whole-repo commands inside the root.
+/// Pathspecs after `--` (so never options); none = `.`, which keeps whole-repo commands inside
+/// the directory git runs in.
 #[must_use]
-pub fn pathspecs(paths: Option<&[String]>) -> Vec<&str> {
+pub fn pathspecs(paths: &[String]) -> Vec<&str> {
     let mut out = vec!["--"];
-    match paths {
-        Some(p) if !p.is_empty() => out.extend(p.iter().map(String::as_str)),
-        _ => out.push("."),
+    if paths.is_empty() {
+        out.push(".");
+    } else {
+        out.extend(paths.iter().map(String::as_str));
     }
     out
 }

@@ -324,3 +324,108 @@ async fn changes_pages_build_only_their_files() {
     assert_eq!(last.files.items[0].file, "src/lib.rs");
     assert!(last.files.items[0].symbols.is_some());
 }
+
+/// A root that is not a repository, with two repositories below it.
+fn two_repos() -> (tempfile::TempDir, Git) {
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, file) in [("alpha", "a.py"), ("beta", "b.rs")] {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        sh(&dir, &["init", "-q", "-b", "main"]);
+        write(&dir, file, "def f():\n    pass\n");
+        write(&dir, "sub/x.txt", "x\n");
+        sh(&dir, &["add", "-A"]);
+        sh(&dir, &["commit", "-q", "-m", &format!("{name} first")]);
+        write(&dir, file, "def f():\n    return 1\n");
+        write(&dir, "sub/new.txt", "n\n");
+    }
+    write(tmp.path(), ".env", "S=1\n");
+    let git = Git::new(Root::new(tmp.path()).unwrap());
+    (tmp, git)
+}
+
+#[tokio::test]
+async fn repo_selects_a_repository_below_the_root() {
+    let (_tmp, git) = two_repos();
+    let err = git.status_page(StatusArgs::default()).await.unwrap_err();
+    assert!(err.contains("pass `repo`"), "{err}");
+
+    let s = git
+        .status_page(StatusArgs {
+            repo: Some("beta".into()),
+            ..StatusArgs::default()
+        })
+        .await
+        .unwrap();
+    let files: Vec<_> = s
+        .files
+        .items
+        .iter()
+        .map(|e| (e.file.as_str(), e.xy.as_str()))
+        .collect();
+    assert_eq!(files, [("beta/b.rs", " M"), ("beta/sub/new.txt", "??")]);
+
+    let c = git
+        .changes_page(ChangesArgs {
+            repo: Some("alpha/".into()),
+            base: Some("HEAD".into()),
+            ..ChangesArgs::default()
+        })
+        .await
+        .unwrap();
+    let files: Vec<_> = c
+        .files
+        .items
+        .iter()
+        .map(|f| (f.file.as_str(), f.status))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("alpha/a.py", "modified"),
+            ("alpha/sub/new.txt", "untracked")
+        ]
+    );
+    assert_eq!(symbols_of(&c, "alpha/a.py")[0].0, "f");
+
+    let only = git
+        .changes_page(ChangesArgs {
+            repo: Some("alpha".into()),
+            base: Some("HEAD".into()),
+            paths: Some(vec!["alpha/sub".into()]),
+            ..ChangesArgs::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(only.files.items[0].file, "alpha/sub/new.txt");
+    assert_eq!(only.files.total, 1);
+
+    let log = git
+        .log_page(LogArgs {
+            repo: Some("alpha".into()),
+            paths: Some(vec!["alpha/a.py".into()]),
+            ..LogArgs::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(log.items[0].subject, "alpha first");
+
+    for (repo, paths, want) in [
+        ("alpha", vec!["beta/b.rs"], "outside repo alpha"),
+        ("alpha", vec!["alpha/../beta"], "outside repo alpha"),
+        ("../", vec![], "outside the project"),
+        ("nope", vec![], "nope"),
+        (".env", vec![], "withheld"),
+        ("alpha/a.py", vec![], "not a directory"),
+    ] {
+        let err = git
+            .log_page(LogArgs {
+                repo: Some(repo.into()),
+                paths: Some(paths.into_iter().map(String::from).collect()),
+                ..LogArgs::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(err.contains(want), "{repo}: {err}");
+    }
+}

@@ -3,13 +3,15 @@
 //!
 //! Symbols come from the tree-sitter grammars ast-grep ships ([`symbols`]): both versions of a
 //! file are parsed in-process, including the old one that only exists in git, so no language
-//! server has to start. Paths are relative to the root (`--relative`); pathspecs and revisions
+//! server has to start. Git runs in the root or in `repo`, a repository below it; paths in and
+//! out are root-relative either way (`--relative`, translated pathspecs); pathspecs and revisions
 //! from the agent are never read as options. Files on the deny list ([`Root::denies`]) are left
 //! out (counted in `errors`): their diff would show their contents.
 
 mod changes;
 pub mod cmd;
 pub mod diff;
+mod repo;
 pub mod symbols;
 
 use std::collections::HashMap;
@@ -26,6 +28,7 @@ use serde::{Deserialize, Serialize};
 pub use changes::SymbolChange;
 use cmd::{BLOB_CAP, DIFF_CAP, SMALL_CAP, git, line, pathspecs};
 use diff::{FileDiff, Hunk};
+use repo::Repo;
 
 /// Bases tried, in order, when `base` is not given.
 const BASES: &[&str] = &[
@@ -58,6 +61,8 @@ pub struct Git {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ChangesArgs {
+    /// A git repository under the root, when the root is not one
+    pub repo: Option<String>,
     /// Default: origin/HEAD, origin/develop, origin/main, origin/master, main or master
     pub base: Option<String>,
     /// Default: the working tree, untracked files included
@@ -107,6 +112,8 @@ pub struct FileChange {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct StatusArgs {
+    /// A git repository under the root, when the root is not one
+    pub repo: Option<String>,
     /// Pathspecs
     pub paths: Option<Vec<String>>,
     #[serde(flatten)]
@@ -139,6 +146,8 @@ pub struct StatusEntry {
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct LogArgs {
+    /// A git repository under the root, when the root is not one
+    pub repo: Option<String>,
     /// Default HEAD
     pub rev: Option<String>,
     /// Pathspecs
@@ -197,10 +206,6 @@ impl Git {
         Self { root }
     }
 
-    fn dir(&self) -> &Path {
-        self.root.path()
-    }
-
     /// Whether the policy withholds `file` (root-relative): its name, or what it resolves to.
     fn withheld(&self, file: &str) -> bool {
         let path = self.root.path().join(file);
@@ -217,7 +222,9 @@ impl Git {
     /// # Errors
     /// Not a git repository; unknown `base`/`head`; no merge-base; git fails.
     pub async fn changes_page(&self, args: ChangesArgs) -> Result<Changes, String> {
-        let dir = self.dir();
+        let repo = Repo::resolve(&self.root, args.repo.as_deref())?;
+        let dir = repo.dir.as_path();
+        let paths = repo.specs(args.paths.as_deref())?;
         let base = match args.base {
             Some(b) => b,
             None => default_base(dir).await?,
@@ -238,13 +245,15 @@ impl Git {
             })?;
         let mut revs = vec![merge_base.as_str()];
         revs.extend(head_id.as_deref());
-        let specs = pathspecs(args.paths.as_deref());
-        let files = self
-            .diff_files(&revs, &specs, args.context.unwrap_or(2))
-            .await?;
+        let specs = pathspecs(&paths);
+        let mut files = diff_files(dir, &revs, &specs, args.context.unwrap_or(2)).await?;
+        for f in &mut files {
+            f.file = repo.show(&f.file);
+            f.from = f.from.as_deref().map(|o| repo.show(o));
+        }
         let untracked = match head_id {
             Some(_) => Vec::new(),
-            None => self.untracked(&specs).await?,
+            None => untracked(dir, &specs).await?,
         };
 
         let mut withheld = 0;
@@ -256,7 +265,7 @@ impl Git {
                 entries.push(f);
             }
         }
-        for file in untracked {
+        for file in untracked.iter().map(|f| repo.show(f)) {
             if self.withheld(&file) {
                 withheld += 1;
             } else {
@@ -363,47 +372,6 @@ impl Git {
         )
     }
 
-    /// Changed files between `revs` with their hunks.
-    async fn diff_files(
-        &self,
-        revs: &[&str],
-        specs: &[&str],
-        context: u32,
-    ) -> Result<Vec<FileDiff>, String> {
-        let dir = self.dir();
-        let mut list = vec!["diff", "-z", "--raw", "--no-abbrev", "-M", "--relative"];
-        list.extend(revs);
-        list.extend(specs);
-        let mut files = diff::raw(&git(dir, &list, SMALL_CAP).await?);
-        let context = format!("-U{context}");
-        let mut patch = vec![
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "-M",
-            "--relative",
-            &context,
-        ];
-        patch.extend(revs);
-        patch.extend(specs);
-        let text = git(dir, &patch, DIFF_CAP).await?;
-        diff::attach(&mut files, &String::from_utf8_lossy(&text));
-        Ok(files)
-    }
-
-    /// Untracked, not ignored files under the root.
-    async fn untracked(&self, specs: &[&str]) -> Result<Vec<String>, String> {
-        let mut ls = vec!["ls-files", "-z", "--others", "--exclude-standard"];
-        ls.extend(specs);
-        let raw = git(self.dir(), &ls, SMALL_CAP).await?;
-        Ok(raw
-            .split(|&b| b == 0)
-            .filter(|f| !f.is_empty())
-            .map(|f| String::from_utf8_lossy(f).into_owned())
-            .collect())
-    }
-
     /// `file` (root-relative) on disk, through the read policy; `None` when it is a symlink, binary,
     /// too large or unreadable.
     fn worktree(&self, file: &str) -> Option<String> {
@@ -419,10 +387,12 @@ impl Git {
     /// # Errors
     /// Not a git repository; git fails.
     pub async fn status_page(&self, args: StatusArgs) -> Result<Status, String> {
-        let dir = self.dir();
+        let repo = Repo::resolve(&self.root, args.repo.as_deref())?;
+        let dir = repo.dir.as_path();
+        let paths = repo.specs(args.paths.as_deref())?;
         let prefix = line(dir, &["rev-parse", "--show-prefix"]).await?;
         let mut command = vec!["status", "--porcelain=v1", "-z", "--branch"];
-        command.extend(pathspecs(args.paths.as_deref()));
+        command.extend(pathspecs(&paths));
         let raw = git(dir, &command, SMALL_CAP).await?;
         let mut fields = raw
             .split(|&b| b == 0)
@@ -457,14 +427,14 @@ impl Git {
                 None
             };
             // Porcelain paths are repository-relative.
-            let Some(file) = path.strip_prefix(&prefix).map(str::to_owned) else {
+            let Some(file) = path.strip_prefix(&prefix).map(|p| repo.show(p)) else {
                 continue;
             };
             if self.withheld(&file) {
                 withheld += 1;
                 continue;
             }
-            let from = from.map(|f| f.strip_prefix(&prefix).map_or(f.clone(), str::to_owned));
+            let from = from.map(|f| repo.show(f.strip_prefix(&prefix).unwrap_or(&f)));
             entries.push(StatusEntry { file, xy, from });
         }
         let mut window = Window::new(args.page, 200);
@@ -479,9 +449,11 @@ impl Git {
     /// # Errors
     /// Unknown `rev`; git fails.
     pub async fn log_page(&self, args: LogArgs) -> Result<Page<Commit>, String> {
-        let dir = self.dir();
+        let repo = Repo::resolve(&self.root, args.repo.as_deref())?;
+        let dir = repo.dir.as_path();
+        let paths = repo.specs(args.paths.as_deref())?;
         let rev = cmd::commit(dir, args.rev.as_deref().unwrap_or("HEAD")).await?;
-        let specs = pathspecs(args.paths.as_deref());
+        let specs = pathspecs(&paths);
         let mut count = vec!["rev-list", "--count", rev.as_str()];
         count.extend(&specs);
         let total: usize = line(dir, &count)
@@ -536,6 +508,46 @@ impl Git {
             errors: None,
         })
     }
+}
+
+/// Changed files between `revs` with their hunks.
+async fn diff_files(
+    dir: &Path,
+    revs: &[&str],
+    specs: &[&str],
+    context: u32,
+) -> Result<Vec<FileDiff>, String> {
+    let mut list = vec!["diff", "-z", "--raw", "--no-abbrev", "-M", "--relative"];
+    list.extend(revs);
+    list.extend(specs);
+    let mut files = diff::raw(&git(dir, &list, SMALL_CAP).await?);
+    let context = format!("-U{context}");
+    let mut patch = vec![
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "-M",
+        "--relative",
+        &context,
+    ];
+    patch.extend(revs);
+    patch.extend(specs);
+    let text = git(dir, &patch, DIFF_CAP).await?;
+    diff::attach(&mut files, &String::from_utf8_lossy(&text));
+    Ok(files)
+}
+
+/// Untracked, not ignored files under `dir`.
+async fn untracked(dir: &Path, specs: &[&str]) -> Result<Vec<String>, String> {
+    let mut ls = vec!["ls-files", "-z", "--others", "--exclude-standard"];
+    ls.extend(specs);
+    let raw = git(dir, &ls, SMALL_CAP).await?;
+    Ok(raw
+        .split(|&b| b == 0)
+        .filter(|f| !f.is_empty())
+        .map(|f| String::from_utf8_lossy(f).into_owned())
+        .collect())
 }
 
 /// How `changes` builds files.
