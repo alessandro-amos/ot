@@ -369,7 +369,11 @@ async fn errors_before_any_server_starts() {
             .await
             .unwrap_err()
             .to_lowercase()
-            .contains("no such file")
+            .contains(if cfg!(windows) {
+                "cannot find"
+            } else {
+                "no such file"
+            })
     );
     assert!(
         lsp.hover_text(at("a.txt"))
@@ -755,13 +759,16 @@ async fn std_symbols_stay_visible() {
 }
 
 /// Answers `initialize`, then never reads stdin again.
+/// Answers `initialize`, then never reads again. Binary stdio: on Windows text mode would turn
+/// `\r\n` into `\r\r\n` and break the framing.
 const STALLED_SERVER: &str = r"
-import json, signal, sys
-n = int(sys.stdin.readline().split(':')[1]); sys.stdin.readline()
-q = json.loads(sys.stdin.read(n))
-b = json.dumps({'jsonrpc': '2.0', 'id': q['id'], 'result': {'capabilities': {}}})
-sys.stdout.write('Content-Length: %d\r\n\r\n%s' % (len(b), b)); sys.stdout.flush()
-signal.pause()
+import json, sys, threading
+inp, out = sys.stdin.buffer, sys.stdout.buffer
+n = int(inp.readline().split(b':')[1]); inp.readline()
+q = json.loads(inp.read(n))
+b = json.dumps({'jsonrpc': '2.0', 'id': q['id'], 'result': {'capabilities': {}}}).encode()
+out.write(b'Content-Length: %d\r\n\r\n' % len(b) + b); out.flush()
+threading.Event().wait()
 ";
 
 #[test]
