@@ -70,6 +70,13 @@ impl Scope {
     /// # Errors
     /// See [`Scope::walk`]; `path` is a refused file.
     pub fn readable(&self, root: &Root) -> Result<Walked, String> {
+        // The walk starts from the resolved path, so check the path as named first: a denied
+        // symlink (file or directory) must not open what it points to.
+        if let Some(named) = self.path.as_deref()
+            && root.denies(&root.resolve(Some(named)))
+        {
+            return Err(format!("contents withheld by the deny list: {named}"));
+        }
         let mut walked = self.walk(root, Kind::File)?;
         if let [only] = walked.paths.as_slice()
             && self.path.is_some()

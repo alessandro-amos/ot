@@ -42,6 +42,9 @@ impl Deny {
     #[must_use]
     pub fn denies(&self, file: &Path) -> bool {
         file.starts_with(self.0.path())
-            && self.0.matched_path_or_any_parents(file, false).is_ignore()
+            && self
+                .0
+                .matched_path_or_any_parents(file, file.is_dir())
+                .is_ignore()
     }
 }

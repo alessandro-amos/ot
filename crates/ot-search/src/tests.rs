@@ -702,3 +702,21 @@ fn count_mode_pages_by_file_with_empty_lines() {
     );
     assert_eq!(page.items[0].lines, []);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_denied_name_does_not_open_its_target() {
+    let (_t, root) = tree(&[("public.rs", "TOKEN\n"), ("pub/a.rs", "TOKEN\n")]);
+    let p = root.path();
+    std::os::unix::fs::symlink(p.join("public.rs"), p.join("blocked.rs")).unwrap();
+    std::os::unix::fs::symlink(p.join("pub"), p.join("private")).unwrap();
+    let root = root.with_deny(&["blocked.rs", "private/"]).unwrap();
+    for path in ["blocked.rs", "private", "private/a.rs"] {
+        let err = grep_in(&root, |a| {
+            a.pattern.pattern = "TOKEN".into();
+            a.scope.path = Some(path.into());
+        })
+        .unwrap_err();
+        assert_eq!(err, format!("contents withheld by the deny list: {path}"));
+    }
+}

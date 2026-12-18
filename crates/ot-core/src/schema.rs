@@ -35,13 +35,19 @@ pub fn compact_object_schema(schema: &Map<String, Value>) -> Map<String, Value> 
 /// Compacts one schema in place:
 /// - drops `$schema`, `title`, `default: null`;
 /// - drops numeric `format`s (`uint`, `int64`, `double`, …);
-/// - `integer` becomes `number` and `minimum: 0` goes: together they render as one `JSDoc` line
-///   per number field (a fifth of a catalog), while serde still rejects `-1` or `1.5` with a clear
-///   message (other bounds are kept: they say something);
+/// - on integers, `integer` becomes `number` and `minimum: 0` goes: together they render as one
+///   `JSDoc` line per number field (a fifth of a catalog), while serde still rejects `-1` or `1.5`
+///   with a clear message. Other bounds are kept, and nothing is loosened under `not`/`if`, where
+///   widening a type would narrow what the schema accepts;
 /// - drops the `description` of named types (`$defs`): Rust doc comments on structs are written
 ///   for Rust readers; what an agent needs is on the fields;
 /// - drops `null` from optional properties (`offset?: number`, not `offset?: number | null`).
 pub fn compact_schema(value: &mut Value) {
+    compact(value, true);
+}
+
+/// `loosen`: whether widening is safe here (false under `not` and `if`).
+fn compact(value: &mut Value, loosen: bool) {
     let Value::Object(map) = value else { return };
     map.remove("$schema");
     map.remove("title");
@@ -55,16 +61,8 @@ pub fn compact_schema(value: &mut Value) {
     {
         map.remove("format");
     }
-    if map.get("minimum").and_then(Value::as_f64) == Some(0.0) {
-        map.remove("minimum");
-    }
-    match map.get_mut("type") {
-        Some(t @ Value::String(_)) if t == "integer" => *t = "number".into(),
-        Some(Value::Array(types)) => types
-            .iter_mut()
-            .filter(|t| *t == "integer")
-            .for_each(|t| *t = "number".into()),
-        _ => {}
+    if loosen {
+        widen_integer(map);
     }
 
     let required: Vec<String> = map
@@ -86,12 +84,14 @@ pub fn compact_schema(value: &mut Value) {
 
     for key in ONE {
         if let Some(sub) = map.get_mut(*key) {
-            compact_schema(sub);
+            compact(sub, loosen && !matches!(*key, "not" | "if"));
         }
     }
     for key in LIST {
         if let Some(Value::Array(subs)) = map.get_mut(*key) {
-            subs.iter_mut().for_each(compact_schema);
+            for sub in subs.iter_mut() {
+                compact(sub, loosen);
+            }
         }
     }
     for key in MAP {
@@ -102,9 +102,41 @@ pub fn compact_schema(value: &mut Value) {
                 {
                     def.remove("description");
                 }
-                compact_schema(sub);
+                compact(sub, loosen);
             }
         }
+    }
+}
+
+/// An integer schema (`type: integer`, or a type list with `integer` and not `number`) becomes a
+/// number without a zero lower bound; a list keeps each type once.
+fn widen_integer(map: &mut Map<String, Value>) {
+    let integer = match map.get("type") {
+        Some(Value::String(t)) => t == "integer",
+        Some(Value::Array(types)) => {
+            types.iter().any(|t| t == "integer") && !types.iter().any(|t| t == "number")
+        }
+        _ => false,
+    };
+    if !integer {
+        if let Some(Value::Array(types)) = map.get_mut("type")
+            && types.iter().any(|t| t == "integer")
+        {
+            types.retain(|t| t != "integer"); // `number` already covers it
+        }
+        return;
+    }
+    if map.get("minimum").and_then(Value::as_f64) == Some(0.0) {
+        map.remove("minimum");
+    }
+    match map.get_mut("type") {
+        Some(t @ Value::String(_)) => *t = "number".into(),
+        Some(Value::Array(types)) => {
+            for t in types.iter_mut().filter(|t| *t == "integer") {
+                *t = "number".into();
+            }
+        }
+        _ => {}
     }
 }
 
@@ -186,6 +218,27 @@ mod tests {
                     "next": {"$ref": "#/$defs/N", "description": "d"},
                     "ratio": {"type": "number"}
                 }
+            })
+        );
+    }
+
+    #[test]
+    fn widening_keeps_meaning() {
+        let s = json!({"type": "object", "properties": {
+            "n": {"type": "number", "minimum": 0},
+            "both": {"type": ["integer", "number", "string"]},
+            "i": {"type": ["integer", "null"], "minimum": 0},
+            "not_int": {"type": "number", "not": {"type": "integer", "minimum": 0}},
+            "cond": {"if": {"type": "integer"}, "then": {"type": "integer", "minimum": 0}}
+        }, "required": ["n", "both", "i", "not_int", "cond"]});
+        assert_eq!(
+            compacted(s)["properties"],
+            json!({
+                "n": {"type": "number", "minimum": 0},
+                "both": {"type": ["number", "string"]},
+                "i": {"type": ["number", "null"]},
+                "not_int": {"type": "number", "not": {"type": "integer", "minimum": 0}},
+                "cond": {"if": {"type": "integer"}, "then": {"type": "number"}}
             })
         );
     }
