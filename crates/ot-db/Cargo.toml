@@ -3,6 +3,7 @@ name = "ot-db"
 description = "ot extension: databases for agents (catalog, describe, guarded read-only queries, tiered writes, tunnels)."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [features]

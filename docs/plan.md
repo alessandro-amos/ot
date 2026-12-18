@@ -48,13 +48,13 @@ as `<ext>_<tool>`; the client turns schemas into TypeScript (`tools.ot.search_gr
 | external (MCP child) | next | rmcp client, stdio | `[ext.<name>] command = [...]`; tool list cached on disk (key: command + binary mtime) so listing never spawns the child; child starts on first call |
 | `ast` | planned | `ast-grep-core` in-process | replaces open-sc `rs_grep`; any tree-sitter language |
 | `lsp` | planned | LSP client (`lsp-types`), lazy server | replaces open-sc `rs_symbols/definition/references/hover/callers`; rust-analyzer, pyright, tsserver by config |
-| `db` | planned | `sqlx` (pg, mysql, sqlite) + `tiberius` (mssql) | port of codemode-tools `db` (see below) |
+| `db` | planned | `sqlx` (pg, mysql, sqlite) + `tiberius` (mssql) | port of the earlier Python `db` (see below) |
 | `git` | planned | `gix` | status, changed files → symbols (with `ast`), log, blame |
 | `test` | done | declared suites only (`[ext.test.suites.<name>]`: runner, dir, argv) | structured results (status, counts, failures with file:line), last run on disk; see "bash / rtk" |
 | `run` | planned | declared tasks only | see "bash / rtk" |
 | `vue` | done | tree-sitter TypeScript (via `ast-grep-core`) + a template tag scanner, in-process, cached by mtime | component libraries from `.ot.toml`: list/rank, API (props, emits, slots, models, expose, one relative import followed), real uses as examples, `check` for raw UI; see "vue" |
 | `docker` | later | docker CLI (as today) or `bollard` | ps / logs / inspect / stats / compose |
-| `py`, `django` | later | `py`: `ruff_python_parser` or `ast`; `django`: keep `django_dump.py` (embedded), run in the project's interpreter | port of codemode-tools |
+| `py`, `django` | later | `py`: `ruff_python_parser` or `ast`; `django`: keep `django_dump.py` (embedded), run in the project's interpreter | port of the earlier Python server |
 
 ### vue (design system first)
 
@@ -70,7 +70,7 @@ applies. 555 components in a real monorepo (two libraries, six apps): `vue_compo
 cold, ~0.1 s warm. Open: following types from packages (`Omit<…>`, `ExtractPropTypes`), TSX
 components, per-file exceptions for `check` (today: `ignore` globs or a `rules` subset).
 
-### db (port of codemode-tools `db_server.py` + `sqlguard.py`)
+### db (port of the earlier Python `db_server.py` + `sqlguard.py`)
 
 Keep: connections from config (`url` or parts; secrets `env:`/`keychain:`/`file:`; `dotenv`),
 tiers (`safe` < `unsafe` < `dangerously-unsafe`, per-connection `maxTier`, `prod` caps at safe),
@@ -131,7 +131,7 @@ agents now name `tools.ot.*`; the reviewer agent denies `ot_*_write`.
 4. ✓ `db` (sqlguard tests first), `git`; ✓ `test` (declared suites); `run` (other tasks from
    `.ot.toml`) still open.
 5. ✓ `docker`, `django`; `py` covered by generic tools (`lsp_source`, `git_changes`, `lsp_*`, an
-   `ast_grep` import query). codemode-tools is retired: corpora runs `ot` (Dec 2026).
+   `ast_grep` import query). The earlier Python MCP server is retired (Dec 2026).
 6. ✓ `vue` (component libraries, API, examples, raw-UI check).
 - Trust: the global config's `trust = [...]` lists projects whose `.ot.toml` may run programs or
   use secrets; untrusted project files can only lower privileges.

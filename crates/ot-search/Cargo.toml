@@ -3,6 +3,7 @@ name = "ot-search"
 description = "ot extension: find files and grep contents in-process (ripgrep's engine), paged and structured."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

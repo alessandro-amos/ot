@@ -3,6 +3,7 @@ name = "ot-docker"
 description = "ot extension: read-only Docker views (ps, logs, inspect, stats, compose) on the docker CLI."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

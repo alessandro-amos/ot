@@ -3,6 +3,7 @@ name = "ot-vue"
 description = "ot extension: the project's Vue component libraries (API, real usage examples) and a check for raw UI."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

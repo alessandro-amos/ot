@@ -3,6 +3,7 @@ name = "ot-git"
 description = "ot extension: read-only git (changes mapped to symbols, status, log) through the git CLI."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

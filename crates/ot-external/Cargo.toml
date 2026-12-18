@@ -3,6 +3,7 @@ name = "ot-external"
 description = "ot extension kind: mount any stdio MCP server's tools, started lazily, tool list cached."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

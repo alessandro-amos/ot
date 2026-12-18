@@ -3,6 +3,7 @@ name = "ot-ast"
 description = "ot extension: structural code search (ast-grep) in-process, paged and structured."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

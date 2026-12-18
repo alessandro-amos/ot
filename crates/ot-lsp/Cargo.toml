@@ -3,6 +3,7 @@ name = "ot-lsp"
 description = "ot extension: language-server queries (symbols, definition, references, hover, callers), server started lazily."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]

@@ -12,7 +12,7 @@ Tools are published as `tools.ot.<extension>_<tool>`:
 | `ast` | `ast_grep` | structural search (ast-grep patterns, metavariable constraints) |
 | `lsp` | `lsp_symbols`, `lsp_source`, `lsp_definition`, `lsp_references`, `lsp_hover`, `lsp_callers`, `lsp_workspace_symbols` | read code by symbol instead of by file |
 | `git` | `git_status`, `git_log`, `git_changes` | review helper: changes mapped to the definitions they touch |
-| `db` | `db_connections`, `db_databases`, `db_tables`, `db_describe`, `db_find_columns`, `db_query`, `db_explain`, `db_server`, `db_tunnels` | guarded SQL: read-only by default, one statement per call, tiers, tunnels, audit log |
+| `db` | `db_connections`, `db_databases`, `db_tables`, `db_describe`, `db_find_columns`, `db_query`, `db_explain`, `db_server`, `db_tunnels`, `db_tunnel_close_write`; `db_exec_write`, `db_batch_write` from tier `unsafe` up | guarded SQL: read-only by default, one statement per call, tiers, tunnels, audit log |
 | `docker` | `docker_ps`, `docker_logs`, `docker_inspect`, `docker_stats`, `docker_compose` | read-only container views, logs filtered by level, secrets masked |
 | `django` | `django_projects`, `django_overview`, `django_models`, `django_urls`, `django_settings`, `django_commands`, `django_migrations` | the app registry, introspected in the project's own interpreter |
 | `test` | `test_suites`, `test_run_write`, `test_last`, `test_failure` | run a declared suite (django, pytest, vitest, cargo) and get counts and the failures with file:line, not the log |
@@ -22,8 +22,10 @@ Tools are published as `tools.ot.<extension>_<tool>`:
 
 ## Install
 
+Needs Rust stable 1.96 or newer (`rust-version` in `Cargo.toml`).
+
 ```sh
-cargo install --git https://github.com/alessandro-amos/ot ot-mcp   # installs the `ot` binary
+cargo install --locked --git https://github.com/alessandro-amos/ot ot-mcp   # installs the `ot` binary
 ```
 
 Runtime needs, per extension: `docker` CLI (docker), `ast-grep` is built in, a language server on
@@ -38,9 +40,7 @@ Runtime needs, per extension: `docker` CLI (docker), `ast-grep` is built in, a l
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "servers": {
-      "ot": { "type": "local", "command": ["ot", "serve"] }
-    }
+    "ot": { "type": "local", "command": ["ot", "serve"] }
   }
 }
 ```
@@ -78,13 +78,15 @@ first needed, so 40-odd tools cost no context up front). Differences from OpenCo
   } }
   ```
 
-  (`_write` tools exist only when a connection's tier allows writes.)
+  (`db_exec_write` and `db_batch_write` exist only when `[ext.db] tier` is `unsafe` or higher;
+  `db_tunnel_close_write` and `test_run_write` exist whenever their extension is on.)
 - Results over `MAX_MCP_OUTPUT_TOKENS` (25k by default) are cut by Claude Code; lower `limit`.
 
 ## Configure
 
 Two files are merged: the **global** one (`~/.config/ot/config.toml`, or `$OT_CONFIG`) and the nearest
-**project** `.ot.toml` walking up from the root. A `[ext.<name>]` table turns an extension on.
+**project** `.ot.toml` walking up from the root. A `[ext.<name>]` table turns an extension on; with
+neither file, `search`, `ast`, `lsp` and `git` are on.
 
 ### Project `.ot.toml` (versioned with the repository)
 
@@ -149,12 +151,13 @@ tunnel = { kind = "ssh", host = "my-bastion", local_port = 15432, target = "10.0
 A project file arrives with whatever repository you open, so it is **untrusted** unless the global
 file lists its directory in `trust` (like `direnv allow`). Untrusted project files can only lower
 privileges: options that run a program or reach a secret (test suites, django introspection, lsp
-servers, external extensions, db secrets, tunnels) are honoured only from trusted files.
+servers, external extensions, db secrets other than a `file:` inside the project, tunnels) are
+honoured only from trusted files.
 
 ## Safety, in short
 
 - No free-form shell: programs run only from argv lists declared in trusted config.
-- `db`: one statement per call, a SQL classifier, a real `READ ONLY` transaction, tiers per
+- `db`: one statement per call, a SQL classifier, a real `READ ONLY` transaction where the engine has one, tiers per
   connection, `prod` connections never writable, every statement in an audit log. A read-only
   database role is still the only real guarantee.
 - Secrets: env values, settings and URL credentials that look secret are masked; the deny list
