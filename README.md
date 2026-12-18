@@ -1,0 +1,144 @@
+# ot
+
+One MCP server for coding agents in [OpenCode](https://opencode.ai) Code Mode. Every tool returns
+typed, paged data (`{total, items, next?}`) instead of terminal output, so an agent can call several
+tools in one script and keep only what it needs. Fewer tokens per answer, fewer round trips.
+
+Tools are published as `tools.ot.<extension>_<tool>`:
+
+| Extension | Tools | What for |
+|---|---|---|
+| `search` | `search_grep`, `search_find` | ripgrep-style search and file listing, honoring `.gitignore` and the deny list |
+| `ast` | `ast_grep` | structural search (ast-grep patterns, metavariable constraints) |
+| `lsp` | `lsp_symbols`, `lsp_source`, `lsp_definition`, `lsp_references`, `lsp_hover`, `lsp_callers`, `lsp_workspace_symbols` | read code by symbol instead of by file |
+| `git` | `git_status`, `git_log`, `git_changes` | review helper: changes mapped to the definitions they touch |
+| `db` | `db_connections`, `db_databases`, `db_tables`, `db_describe`, `db_find_columns`, `db_query`, `db_explain`, `db_server`, `db_tunnels` | guarded SQL: read-only by default, one statement per call, tiers, tunnels, audit log |
+| `docker` | `docker_ps`, `docker_logs`, `docker_inspect`, `docker_stats`, `docker_compose` | read-only container views, logs filtered by level, secrets masked |
+| `django` | `django_projects`, `django_overview`, `django_models`, `django_urls`, `django_settings`, `django_commands`, `django_migrations` | the app registry, introspected in the project's own interpreter |
+| `test` | `test_suites`, `test_run`, `test_last`, `test_failure` | run a declared suite and get passed/failed counts and the failures, not the log |
+| `vue` | `vue_components`, `vue_component`, `vue_check` | find the design-system component to use, its props and real usages; flag hand-written UI |
+
+`ot tools` prints every tool with its schema.
+
+## Install
+
+```sh
+cargo install --git https://github.com/alessandro-amos/ot ot-mcp   # installs the `ot` binary
+```
+
+Runtime needs, per extension: `docker` CLI (docker), `ast-grep` is built in, a language server on
+`PATH` for each language you use with `lsp` (e.g. `pyright-langserver`, `typescript-language-server`,
+`rust-analyzer`), `uv` or a project `.venv` (django), `ssh` for db tunnels.
+
+## Wire it into OpenCode
+
+`opencode.json` in the project (or the global OpenCode config):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "ot": { "type": "local", "command": ["ot", "serve"] }
+    }
+  }
+}
+```
+
+The server's working directory is the project root; paths in tool calls and results are relative
+to it.
+
+## Configure
+
+Two files are merged: the **global** one (`~/.config/ot/config.toml`, or `$OT_CONFIG`) and the nearest
+**project** `.ot.toml` walking up from the root. A `[ext.<name>]` table turns an extension on.
+
+### Project `.ot.toml` (versioned with the repository)
+
+```toml
+# Contents no tool reads (gitignore syntax). A project deny replaces the global one.
+deny = [".env", ".env.*", "!.env.example"]
+
+[ext.search]
+[ext.ast]
+[ext.lsp]
+[ext.git]
+[ext.docker]
+[ext.django]
+
+[ext.test.suites.api]
+runner = "django"            # django | pytest | vitest | cargo
+dir = "backend"
+command = ["uv", "run", "python", "manage.py", "test", "--noinput", "--keepdb"]
+
+[ext.vue]
+libraries = [{ dir = "packages/ui/src/components", import = "@acme/ui/components", name = "ui" }]
+apps = ["apps/*/src"]
+replace = { button = "Button", input = "TextInput", select = "Select", textarea = "Textarea" }
+```
+
+### Global `~/.config/ot/config.toml` (yours, never committed)
+
+```toml
+# Projects whose .ot.toml may run programs (test suites, django, lsp servers, external extensions).
+trust = ["~/code/app"]
+
+[ext.db]
+tier = "safe"        # safe (read only) < unsafe (+ DML) < dangerously-unsafe (+ DDL)
+max_rows = 200
+
+[ext.db.connections.app-local]
+engine = "postgres"  # postgres | mysql | sqlite | mssql
+description = "Local development database. Test data only."   # agents read this first
+host = "127.0.0.1"
+port = 5432
+user = "app"
+password = "env:APP_DB_PASSWORD"   # env:VAR | keychain:[service/]account | file:path | cmd:shell
+database = "app"
+local = true
+
+[ext.db.connections.app-prod]
+engine = "postgres"
+description = "Production. Read only."
+user = "readonly"
+password = "keychain:ot/app-prod"
+database = "app"
+prod = true          # capped at safe: never writable
+tunnel = { kind = "ssh", host = "my-bastion", local_port = 15432, target = "10.0.0.10:5432" }
+```
+
+### Trust
+
+A project file arrives with whatever repository you open, so it is **untrusted** unless the global
+file lists its directory in `trust` (like `direnv allow`). Untrusted project files can only lower
+privileges: options that run a program or reach a secret (test suites, django introspection, lsp
+servers, external extensions, db secrets, tunnels) are honoured only from trusted files.
+
+## Safety, in short
+
+- No free-form shell: programs run only from argv lists declared in trusted config.
+- `db`: one statement per call, a SQL classifier, a real `READ ONLY` transaction, tiers per
+  connection, `prod` connections never writable, every statement in an audit log. A read-only
+  database role is still the only real guarantee.
+- Secrets: env values, settings and URL credentials that look secret are masked; the deny list
+  keeps file contents out of every tool.
+
+## External extensions
+
+A project can mount its own tools: `[ext.<name>] command = ["path/to/binary"]` starts an MCP child
+on first call and publishes its tools as `tools.ot.<name>_<tool>`. Project-specific tools belong
+there, in the project's repository, not in `ot`.
+
+## Develop
+
+```sh
+cargo test -q
+cargo clippy --all-targets
+cargo build --release   # target/release/ot
+```
+
+Design notes and status: [docs/plan.md](docs/plan.md).
+
+## License
+
+MIT
