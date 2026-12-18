@@ -123,9 +123,15 @@ fn outline_qualifies_children_by_direct_owner() {
     };
     let lines = ["impl<R> Package<R> {", "🦀🦀 fn read(&self) -> u8"];
     let mut out = Vec::new();
-    outline(&symbols, None, style, &lines, &mut out);
+    outline_ranges(&symbols, None, None, style, &lines, &mut out);
+    let paths: Vec<_> = out.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        ["impl<R> Package<R>", "Package::read", "tests", "tests::t"]
+    );
     let got: Vec<_> = out
         .iter()
+        .map(|r| &r.symbol)
         .map(|s| {
             (
                 s.line,
@@ -299,7 +305,7 @@ fn building_the_extension_starts_nothing() {
         .into_iter()
         .map(|t| t.name.to_string())
         .collect();
-    assert_eq!(names.len(), 6, "{names:?}");
+    assert_eq!(names.len(), 7, "{names:?}");
     for t in ext.tools() {
         assert!(t.output_schema.is_some(), "{} has no outputSchema", t.name);
         assert_eq!(t.annotations.and_then(|a| a.read_only_hint), Some(true));
@@ -858,4 +864,158 @@ async fn hover_is_refused_when_the_declaration_is_withheld() {
     assert_eq!(err, "contents withheld by the deny list");
     let hover = lsp.hover_text(at("main.cpp", 3, 6).at).await.unwrap();
     assert!(hover.text.contains("use"), "{}", hover.text);
+}
+
+// ---- source ---------------------------------------------------------------------------------
+
+fn source_args(file: &str, names: &[&str]) -> SourceArgs {
+    SourceArgs {
+        file: file.into(),
+        names: Some(names.iter().map(|&n| n.to_owned()).collect()),
+        ..SourceArgs::default()
+    }
+}
+
+fn sources(page: &Page<Source>) -> Vec<(&str, u32, u32, &str)> {
+    page.items
+        .iter()
+        .map(|s| (s.name.as_str(), s.line, s.end, s.src.as_str()))
+        .collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rust_analyzer_source() {
+    if !installed("rust-analyzer") {
+        eprintln!("skipped: rust-analyzer not installed");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    write_tree(
+        tmp.path(),
+        &[("Cargo.toml", CARGO_TOML), ("src/lib.rs", RUST_LIB)],
+    );
+    let lsp = Lsp::new(Root::new(tmp.path()).unwrap(), &Options::new()).unwrap();
+    let page = lsp
+        .source_page(source_args(
+            "src/lib.rs",
+            &["helper", "Package::decode", "nope"],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        sources(&page),
+        [
+            (
+                "Package::decode",
+                6,
+                8,
+                "    pub fn decode(&self) -> u32 {\n        helper(self.n)\n    }"
+            ),
+            (
+                "helper",
+                11,
+                14,
+                "/// Adds one.\npub fn helper(x: u32) -> u32 {\n    x + 1\n}"
+            ),
+        ]
+    );
+    assert_eq!(
+        page.errors.as_deref(),
+        Some(&["nope: no such symbol in src/lib.rs".to_owned()][..])
+    );
+    // By position: inside a body, the enclosing function; windowed.
+    let page = lsp
+        .source_page(SourceArgs {
+            file: "src/lib.rs".into(),
+            line: Some(7),
+            from_line: Some(2),
+            lines: Some(1),
+            ..SourceArgs::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        sources(&page),
+        [("Package::decode", 6, 8, "        helper(self.n)")]
+    );
+    assert_eq!(page.items[0].next_line, Some(3));
+}
+
+const PY_MOD: &str = "import functools
+
+
+class Invoice:
+    \"\"\"An invoice.\"\"\"
+
+    rate = 2
+
+    @functools.cache
+    def total(self, x):
+        y = x * self.rate
+        return y
+
+
+def total():
+    return 0
+";
+
+#[tokio::test(flavor = "current_thread")]
+async fn pyright_source() {
+    if !installed("pyright-langserver") && !installed("pyright") {
+        eprintln!("skipped: pyright not installed");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    write_tree(tmp.path(), &[("pkg/billing.py", PY_MOD)]);
+    let lsp = Lsp::new(Root::new(tmp.path()).unwrap(), &Options::new()).unwrap();
+    let page = lsp
+        .source_page(source_args("pkg/billing.py", &["total"]))
+        .await
+        .unwrap();
+    let got = sources(&page);
+    assert_eq!(got.len(), 2, "both `total`s: {got:?}");
+    assert_eq!(got[0].0, "Invoice.total");
+    assert!(
+        got[0]
+            .3
+            .starts_with("    @functools.cache\n    def total(self, x):")
+            || got[0].3.starts_with("    def total(self, x):"),
+        "{got:?}"
+    );
+    assert!(got[0].3.ends_with("        return y"), "{got:?}");
+    assert_eq!(got[1], ("total", 15, 16, "def total():\n    return 0"));
+    // On a local inside the method: the method, not the variable.
+    let page = lsp
+        .source_page(SourceArgs {
+            file: "pkg/billing.py".into(),
+            line: Some(12),
+            ..SourceArgs::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.items[0].name, "Invoice.total");
+    // On the variable's name: the variable.
+    let page = lsp
+        .source_page(SourceArgs {
+            file: "pkg/billing.py".into(),
+            line: Some(11),
+            col: Some(9),
+            ..SourceArgs::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.items[0].name, "total.y", "{:?}", page.items);
+    let page = lsp
+        .source_page(source_args("pkg/billing.py", &["Invoice"]))
+        .await
+        .unwrap();
+    assert_eq!((page.items[0].line, page.items[0].end), (4, 12));
+    let err = lsp
+        .source_page(SourceArgs {
+            file: "pkg/billing.py".into(),
+            ..SourceArgs::default()
+        })
+        .await
+        .unwrap_err();
+    assert!(err.contains("`names` or `line`"), "{err}");
 }

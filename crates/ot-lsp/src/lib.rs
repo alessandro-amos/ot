@@ -1,5 +1,5 @@
-//! `lsp` extension: `symbols`, `definition`, `references`, `hover` and `callers` from the
-//! project's language servers.
+//! `lsp` extension: `symbols`, `workspace_symbols`, `source`, `definition`, `references`,
+//! `hover` and `callers` from the project's language servers.
 //!
 //! A server starts on the first call for a file of its language (never at `ot` startup), waits
 //! for indexing once, and is reused until `ot` exits (`shutdown` + `exit`, then killed if it
@@ -22,7 +22,10 @@
 pub mod lang;
 pub mod rpc;
 mod session;
+mod source;
 pub mod text;
+
+pub use source::{Source, SourceArgs};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -301,6 +304,17 @@ impl Lsp {
     ) -> Result<Json<Page<FileCallers>>, String> {
         self.callers_page(args).await.map(Json)
     }
+
+    #[tool(
+        description = "Full source of symbols of `file`, as the server's outline bounds them. Unmatched names go to `errors`.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn source(
+        &self,
+        Parameters(args): Parameters<SourceArgs>,
+    ) -> Result<Json<Page<Source>>, String> {
+        self.source_page(args).await.map(Json)
+    }
 }
 
 impl Lsp {
@@ -454,6 +468,15 @@ impl Lsp {
     /// # Errors
     /// See [`Lsp::open`].
     pub async fn document_symbols(&self, file: &str) -> Result<Vec<Symbol>, String> {
+        let (ranged, _) = self.ranged_symbols(file).await?;
+        Ok(ranged.into_iter().map(|r| r.symbol).collect())
+    }
+
+    /// Outline of one file with ranges, in line order, plus the file's text as synced.
+    ///
+    /// # Errors
+    /// See [`Lsp::open`].
+    pub(crate) async fn ranged_symbols(&self, file: &str) -> Result<(Vec<Ranged>, String), String> {
         let (session, uri, text) = self.open(file).await?;
         let response: Option<DocumentSymbolResponse> = session
             .request(
@@ -467,17 +490,27 @@ impl Lsp {
             None => {}
             Some(DocumentSymbolResponse::Nested(symbols)) => {
                 let lines: Vec<&str> = text.lines().collect();
-                outline(&symbols, None, style, &lines, &mut out);
+                outline_ranges(&symbols, None, None, style, &lines, &mut out);
             }
             Some(DocumentSymbolResponse::Flat(symbols)) => {
                 let mut lines = Lines::new(&self.root);
                 for s in symbols {
-                    out.extend(self.flat_symbol(&mut lines, s, style).map(|s| s.item));
+                    let (kind, range) = (s.kind, s.location.range);
+                    // Flat symbols name only their direct container.
+                    if let Some(shown) = self.flat_symbol(&mut lines, s, style) {
+                        out.push(Ranged {
+                            path: shown.item.name.clone(),
+                            symbol: shown.item,
+                            kind,
+                            range,
+                            selection: range,
+                        });
+                    }
                 }
             }
         }
-        out.sort_by_key(|s| (s.line, s.col));
-        Ok(out)
+        out.sort_by_key(|s| (s.symbol.line, s.symbol.col));
+        Ok((out, text))
     }
 
     /// Workspace symbols matching `query`, in the server's (relevance) order.
@@ -718,33 +751,60 @@ impl Style {
     }
 }
 
-/// Flattens a symbol tree; children are named `owner<sep>name` after their direct parent.
-fn outline(
+/// A symbol of one file with its LSP ranges and its name qualified by every owner.
+#[derive(Debug, Clone)]
+pub(crate) struct Ranged {
+    pub symbol: Symbol,
+    /// `Outer.Inner.name`, owners shortened as in [`Style::qualify`]
+    pub path: String,
+    pub kind: lsp_types::SymbolKind,
+    pub range: lsp_types::Range,
+    pub selection: lsp_types::Range,
+}
+
+/// Flattens a symbol tree keeping ranges; children are named `owner<sep>name` after their direct
+/// parent (`parent`, as the server names it); `prefix` is the chain of short owner names so far.
+fn outline_ranges(
     symbols: &[DocumentSymbol],
+    prefix: Option<&str>,
     parent: Option<&str>,
     style: Style,
     lines: &[&str],
-    out: &mut Vec<Symbol>,
+    out: &mut Vec<Ranged>,
 ) {
+    let sep = style.separator;
     for s in symbols {
         let start = s.selection_range.start;
-        out.push(Symbol {
-            line: start.line + 1,
-            col: lines
-                .get(start.line as usize)
-                .map_or(start.character + 1, |l| {
-                    text::utf16_to_col(l, start.character)
-                }),
-            kind: kind_name(s.kind, style.rust).to_owned(),
-            name: style.qualify(parent, &s.name),
-            detail: s
-                .detail
-                .as_deref()
-                .filter(|d| !d.is_empty())
-                .map(|d| clip(d, DETAIL)),
+        let path = prefix.map_or_else(|| s.name.clone(), |p| format!("{p}{sep}{}", s.name));
+        out.push(Ranged {
+            symbol: Symbol {
+                line: start.line + 1,
+                col: lines
+                    .get(start.line as usize)
+                    .map_or(start.character + 1, |l| {
+                        text::utf16_to_col(l, start.character)
+                    }),
+                kind: kind_name(s.kind, style.rust).to_owned(),
+                name: style.qualify(parent, &s.name),
+                detail: s
+                    .detail
+                    .as_deref()
+                    .filter(|d| !d.is_empty())
+                    .map(|d| clip(d, DETAIL)),
+            },
+            path,
+            kind: s.kind,
+            range: s.range,
+            selection: s.selection_range,
         });
         if let Some(children) = &s.children {
-            outline(children, Some(&s.name), style, lines, out);
+            let own = owner(&s.name);
+            let chain = match (prefix, own.is_empty()) {
+                (p, true) => p.map(str::to_owned),
+                (Some(p), false) => Some(format!("{p}{sep}{own}")),
+                (None, false) => Some(own.to_owned()),
+            };
+            outline_ranges(children, chain.as_deref(), Some(&s.name), style, lines, out);
         }
     }
 }
