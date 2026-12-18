@@ -1,0 +1,102 @@
+# ot — plan
+
+One MCP server (`ot`) for coding agents in Code Mode. Tools come from extensions and are published
+as `<ext>_<tool>`; the client turns schemas into TypeScript (`tools.ot.search_grep(...)`).
+
+## Decisions (tested in OpenCode, Dec 2026)
+
+- **Types are free.** OpenCode renders `inputSchema` and `outputSchema` as a TS signature; rmcp's
+  `Json<T>` + schemars publish both from the Rust structs (doc comments → JSDoc). Text-only tools
+  show `Promise<unknown>`, so every tool returns `Json<T>`.
+- **No nested names.** MCP tool names with `.`/`/` become `_`: hence `<ext>_<tool>`.
+- **One global entry is enough.** OpenCode runs one `ot` process per open directory with
+  `cwd` = that directory (`$PWD` is `/`, never read it). So startup must be cheap: heavy state
+  (language servers, DB pools, child processes) starts on the first call that needs it.
+- **Code Mode has no shell.** `execute` cannot reach `shell`/`read`, so a CLI is one round trip per
+  call; anything an agent should batch has to be an MCP tool.
+- **Arg names follow the tool agents already know** (ripgrep flags, SQL, git), so most fields need
+  no doc. Document only what is not obvious; never repeat defaults in prose.
+- **Data, not prose.** Results are structured (`Page<T>`: `{total, items, next?}`); the script
+  filters, the model only reads what the script returns.
+- **No TOON.** In Code Mode the model never reads tool output (the script does), so a lean text
+  format only helps direct calls and script returns, while models read JSON more reliably, code
+  lines are full of commas (quoting eats the gain) and the spec is still 0.x. Text stays compact JSON.
+- **Generic vs project.** Anything that works on any codebase (LSP, ast-grep, search, test runs) is
+  an `ot` extension usable for Rust, C/C++, Python, TS…; only what depends on one project's data
+  (open-sc: address-keyed recomp index, `#[recomp]` tracing, the C++ oracle, game assets) lives in
+  that project's external extension.
+- **Grouped by file.** Results that carry a `file` are `{file, <items>: [...]}` so the path is
+  written once per file (−19 to −33% on open-sc greps); `total`/`offset`/`next` count the inner items
+  and a file split across pages starts the next page again. Paths are root-relative, `line`/`col`
+  1-based, so one tool's output feeds another.
+- **Read-only by name.** A tool without `readOnlyHint: true` is published as `<ext>_<tool>_write`;
+  one permission rule `ot_*_write → deny` makes an agent read-only (OpenCode permissions have only
+  action = tool name, resource `*`).
+- **One deny list per project.** Top-level `deny = [...]` in `.ot.toml` (gitignore syntax; default
+  `.env`, `.env.*`, `!.env.example`) lives in `Root`; every built-in extension withholds those
+  contents (`search`/`ast` skip them, `lsp` refuses the file and omits snippet text). External
+  servers read files themselves and are not covered.
+
+## Extensions
+
+| ext | status | backend | notes |
+|---|---|---|---|
+| `search` | done | `ignore` + `grep-searcher` (ripgrep) | find / grep (`count` = rg -c), rg flags |
+| external (MCP child) | next | rmcp client, stdio | `[ext.<name>] command = [...]`; tool list cached on disk (key: command + binary mtime) so listing never spawns the child; child starts on first call |
+| `ast` | planned | `ast-grep-core` in-process | replaces open-sc `rs_grep`; any tree-sitter language |
+| `lsp` | planned | LSP client (`lsp-types`), lazy server | replaces open-sc `rs_symbols/definition/references/hover/callers`; rust-analyzer, pyright, tsserver by config |
+| `db` | planned | `sqlx` (pg, mysql, sqlite) + `tiberius` (mssql) | port of codemode-tools `db` (see below) |
+| `git` | planned | `gix` | status, changed files → symbols (with `ast`), log, blame |
+| `run` | planned | declared tasks only | see "bash / rtk" |
+| `docker` | later | docker CLI (as today) or `bollard` | ps / logs / inspect / stats / compose |
+| `py`, `django` | later | `py`: `ruff_python_parser` or `ast`; `django`: keep `django_dump.py` (embedded), run in the project's interpreter | port of codemode-tools |
+
+### db (port of codemode-tools `db_server.py` + `sqlguard.py`)
+
+Keep: connections from config (`url` or parts; secrets `env:`/`keychain:`/`file:`; `dotenv`),
+tiers (`safe` < `unsafe` < `dangerously-unsafe`, per-connection `maxTier`, `prod` caps at safe),
+the sqlguard classifier (port its test cases first), reads in a real READ ONLY transaction (pg,
+mysql, sqlite; mssql relies on the classifier), audit log, tunnels (ssh / kube / command, global
+config only, opened on first use), `describe as: "ts"`.
+Drop: `fields` projection (the Code Mode script projects), TOON in tool results (only matters for
+direct calls; revisit as a gateway-level text renderer if direct calls matter).
+
+### bash / rtk
+
+No free-form shell in `ot`: it would bypass OpenCode's shell permission prompts for every agent.
+Instead `run` exposes **tasks declared in `.ot.toml`** (fixed argv templates with typed params,
+timeout, output filter). `rtk` needs no integration: a task can be `["rtk", "test", "cargo",
+"test", "-p", "{crate}"]`. Shell work that does not need batching stays on OpenCode's `shell` tool.
+
+## open-sc migration
+
+Generic tools move into `ot` builtins; open-sc keeps only what is about the SimCity original.
+
+| open-sc tool | goes to |
+|---|---|
+| `rs_symbols`, `rs_definition`, `rs_references`, `rs_hover`, `rs_callers` (tools/lsp.py) | `ot` `lsp` |
+| `rs_grep` (ast-grep subprocess) | `ot` `ast` |
+| `server_info` | dropped (gateway concern; `ot tools` + load errors on stderr) |
+| `fn`, `calls`, `callers`, `class`, `disasm` (idx.py) | open-sc extension `opensc` |
+| `trace_ls`, `trace_pair`, `trace_gaps`, `trace_callers` (trace.py) | `opensc` |
+| `oracle_call`, `oracle_fns` (tools/oracle_call.py) | `opensc` |
+| `assets` (opensc-sim-cli packages --json), `test_status` (verify.py) | `opensc` |
+
+Done (Dec 2026). The `opensc` extension (`tools/opensc-ot`) is a small Rust binary beside the open-sc workspace (rmcp + `ot-core`), mounted by
+`ot` as an external extension (`.ot.toml` in open-sc). First version calls the existing CLIs with
+`--json` and returns typed structs; pure SQL lookups (`calls`, `callers`, `class`, `trace_gaps`)
+can move to `rusqlite` on `oracle/recomp_index.sqlite` later for speed.
+
+Removed from open-sc: `tools/mcp_server.py`, `tools/mcptools/`, `tools/test_mcp_server.py`,
+`tools/lsp.py`. Kept: `idx.py`, `trace.py`, `verify.py` (CLIs used by humans, CI and skills) and
+`oracle_call.py` (the oracle harness, `oracle/harness/diff_*.py`, drives it). Docs, skills and
+agents now name `tools.ot.*`; the reviewer agent denies `ot_*_write`.
+
+## Order
+
+1. ✓ External extensions in `ot` (+ tool-list cache).
+2. ✓ `opensc` extension in open-sc; switch open-sc `opencode.json` to `ot`; delete the Python MCP
+   server; update docs/skills/agents.
+3. ✓ `ast`, `lsp` (closes the generic half of open-sc).
+4. `db` (sqlguard tests first), `git`, `run`.
+5. `docker`, `py`, `django`.

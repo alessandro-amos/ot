@@ -1,0 +1,20 @@
+[package]
+name = "ot-core"
+description = "Shared plumbing for ot: MCP gateway, extensions, paged results, compact schemas, config."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+ignore.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

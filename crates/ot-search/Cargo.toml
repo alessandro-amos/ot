@@ -1,0 +1,25 @@
+[package]
+name = "ot-search"
+description = "ot extension: find files and grep contents in-process (ripgrep's engine), paged and structured."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ot-core.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+ignore.workspace = true
+rayon.workspace = true
+toml.workspace = true
+grep-regex.workspace = true
+grep-searcher.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
