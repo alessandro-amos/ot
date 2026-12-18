@@ -92,7 +92,11 @@ mod tests {
         let found = resolve(Path::new(name)).unwrap();
         assert!(found.is_file(), "{}", found.display());
         #[cfg(windows)]
-        assert!(found.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")));
+        assert!(
+            found
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+        );
         assert_eq!(resolve(Path::new("ot-no-such-program")), None);
     }
 
